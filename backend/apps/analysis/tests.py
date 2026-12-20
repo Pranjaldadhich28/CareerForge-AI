@@ -396,6 +396,102 @@ def test_user_isolation_list_detail_delete(client_a, client_b, resume_b, monkeyp
 
 
 @pytest.mark.django_db
+def test_overlapping_keywords_filtered_out(client_a, resume_a, monkeypatch):
+    payload = valid_ai_payload(
+        matched_skills=['Backend development with Django', 'Java'],
+        missing_skills=['Docker'],
+        keywords={
+            'present': ['django', 'REST APIs', 'code review', 'JavaScript'],
+            'missing': ['docker!', 'agile', 'cross-functional teams'],
+        },
+    )
+    provider = FakeProvider([payload])
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    response = client_a.post(
+        ANALYSIS_URL,
+        {'resume_id': resume_a.id, 'job_description': VALID_JD},
+        format='json',
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    keywords = response.data['result']['keywords']
+    assert keywords['present'] == ['REST APIs', 'code review', 'JavaScript']
+    assert keywords['missing'] == ['agile', 'cross-functional teams']
+
+
+@pytest.mark.django_db
+def test_empty_keywords_after_overlap_filter_is_valid(client_a, resume_a, monkeypatch):
+    payload = valid_ai_payload(
+        matched_skills=['Python', 'Django'],
+        missing_skills=['Docker'],
+        keywords={
+            'present': ['python', 'Django!'],
+            'missing': ['docker'],
+        },
+    )
+    provider = FakeProvider([payload])
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    response = client_a.post(
+        ANALYSIS_URL,
+        {'resume_id': resume_a.id, 'job_description': VALID_JD},
+        format='json',
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert response.data['result']['keywords'] == {'present': [], 'missing': []}
+
+
+@pytest.mark.django_db
+def test_missing_skills_overlapping_matched_skills_removed(
+    client_a,
+    resume_a,
+    monkeypatch,
+):
+    payload = valid_ai_payload(
+        matched_skills=['Backend development with Django', 'Python'],
+        missing_skills=['django!', 'python', 'Docker', 'Redis'],
+        keywords={'present': ['code review'], 'missing': ['agile']},
+    )
+    provider = FakeProvider([payload])
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    response = client_a.post(
+        ANALYSIS_URL,
+        {'resume_id': resume_a.id, 'job_description': VALID_JD},
+        format='json',
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert response.data['result']['missing_skills'] == ['Docker', 'Redis']
+
+
+@pytest.mark.django_db
+def test_list_items_over_12_truncated_silently(client_a, resume_a, monkeypatch):
+    skills_15 = [f'Skill {i}' for i in range(1, 16)]
+    keywords_15 = [f'Keyword {i}' for i in range(1, 16)]
+    payload = valid_ai_payload(
+        matched_skills=skills_15,
+        missing_skills=[],
+        keywords={'present': keywords_15, 'missing': []},
+    )
+    provider = FakeProvider([payload])
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    response = client_a.post(
+        ANALYSIS_URL,
+        {'resume_id': resume_a.id, 'job_description': VALID_JD},
+        format='json',
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    saved = Analysis.objects.get(pk=response.data['id'])
+    assert saved.result['matched_skills'] == skills_15[:12]
+    assert saved.result['keywords']['present'] == keywords_15[:12]
+
+
+@pytest.mark.django_db
 def test_unauthenticated_requests_rejected():
     client = APIClient()
     assert client.get(ANALYSIS_URL).status_code == status.HTTP_401_UNAUTHORIZED

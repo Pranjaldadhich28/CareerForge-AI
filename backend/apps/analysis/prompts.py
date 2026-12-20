@@ -19,7 +19,29 @@ achievements that are not written in the resume.
 - Distinguish missing skills honestly; suggest learning or clarifying them only when \
 supported by the candidate's actual background.
 - Provide at most 8 specific, actionable suggestions ordered by impact.
-- Return ONLY valid JSON strictly matching the requested schema.\
+- Return ONLY valid JSON strictly matching the requested schema.
+
+SKILLS VS ATS KEYWORDS DEFINITIONS (NO OVERLAP):
+- matched_skills / missing_skills: candidate capabilities and technologies at the \
+skill level (for example: "Backend development with Django", "REST API development", \
+"Relational database design", "Version control with Git", "Docker", "Problem \
+solving"). Classify each as matched or missing based on the job description and \
+resume evidence.
+- keywords.present / keywords.missing: literal phrases written in the job description \
+that applicant tracking systems (ATS) may scan for, ONLY when NOT already represented \
+in matched_skills or missing_skills. Focus on:
+  - responsibilities (for example: "code review", "cross-functional teams")
+  - methodologies and practices (for example: "agile", "unit testing", "CI/CD")
+  - qualifications (for example: "Bachelor's degree", "2-4 years experience")
+  - domain or role phrases
+  - soft-skill phrases
+  Do NOT repeat tool or technology names here if they belong in skills.
+- Each concept/item must appear in ONLY ONE family (either skills OR keywords), never \
+in both.
+- Only put a phrase in keywords.present if that exact phrase or a clear equivalent \
+actually appears in the resume text.
+- Keep at most 12 items per list, use short phrases (up to 4 words), and avoid \
+duplicates.\
 """
 
 ANALYSIS_USER_PROMPT_TEMPLATE = """\
@@ -47,14 +69,18 @@ ANALYSIS_RESPONSE_SCHEMA = {
             'type': 'array',
             'items': {'type': 'string'},
             'description': (
-                'Skills explicitly evidenced in the resume and relevant to the JD.'
+                'Candidate capabilities and technologies evidenced in the resume '
+                'and relevant to the JD (max 12 short unique phrases; do not repeat '
+                'in keywords).'
             ),
         },
         'missing_skills': {
             'type': 'array',
             'items': {'type': 'string'},
             'description': (
-                'Required or important JD skills not evidenced in the resume.'
+                'Required or important JD capabilities and technologies not '
+                'evidenced in the resume (max 12 short unique phrases; do not '
+                'repeat in keywords).'
             ),
         },
         'keywords': {
@@ -63,10 +89,22 @@ ANALYSIS_RESPONSE_SCHEMA = {
                 'present': {
                     'type': 'array',
                     'items': {'type': 'string'},
+                    'description': (
+                        'Literal ATS phrases from the JD (responsibilities, '
+                        'methodologies, qualifications, domain/role, soft skills) '
+                        'clearly evidenced in the resume. Exclude any tools/skills '
+                        'already listed in skills (max 12 short unique phrases).'
+                    ),
                 },
                 'missing': {
                     'type': 'array',
                     'items': {'type': 'string'},
+                    'description': (
+                        'Literal ATS phrases from the JD (responsibilities, '
+                        'methodologies, qualifications, domain/role, soft skills) '
+                        'missing from the resume. Exclude any tools/skills already '
+                        'listed in skills (max 12 short unique phrases).'
+                    ),
                 },
             },
             'required': ['present', 'missing'],

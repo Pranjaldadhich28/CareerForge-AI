@@ -34,6 +34,39 @@ def strip_prompt_delimiters(text: str) -> str:
     return _DELIMITER_TAG_PATTERN.sub('', text)
 
 
+def _normalize_term(text: str) -> str:
+    """Lowercase and strip punctuation into single-spaced words."""
+    cleaned = re.sub(r'[^a-z0-9\s]+', ' ', text.lower())
+    return ' '.join(cleaned.split())
+
+
+def _terms_overlap(term_a: str, term_b: str) -> bool:
+    """Return True if normalized terms match exactly or by whole-word containment."""
+    norm_a = _normalize_term(term_a)
+    norm_b = _normalize_term(term_b)
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    if re.search(rf'\b{re.escape(norm_a)}\b', norm_b):
+        return True
+    if re.search(rf'\b{re.escape(norm_b)}\b', norm_a):
+        return True
+    return False
+
+
+def filter_overlapping_terms(
+    candidates: list[str],
+    reference_terms: list[str],
+) -> list[str]:
+    """Remove candidate terms matching or whole-word overlapping any reference term."""
+    return [
+        term
+        for term in candidates
+        if not any(_terms_overlap(term, ref) for ref in reference_terms)
+    ]
+
+
 def _validate_string_list(value, field_name: str) -> list[str]:
     if not isinstance(value, list):
         raise AIInvalidResponseError(f'Field "{field_name}" must be a list.')
@@ -46,7 +79,7 @@ def _validate_string_list(value, field_name: str) -> list[str]:
         stripped = item.strip()
         if stripped:
             cleaned.append(stripped)
-    return cleaned
+    return cleaned[: settings.ANALYSIS_MAX_LIST_ITEMS]
 
 
 def validate_analysis_result(data: dict) -> dict:
@@ -65,15 +98,28 @@ def validate_analysis_result(data: dict) -> dict:
         raise AIInvalidResponseError('alignment_score must be between 0 and 100.')
 
     matched_skills = _validate_string_list(data['matched_skills'], 'matched_skills')
-    missing_skills = _validate_string_list(data['missing_skills'], 'missing_skills')
+    raw_missing_skills = _validate_string_list(
+        data['missing_skills'],
+        'missing_skills',
+    )
+    missing_skills = filter_overlapping_terms(raw_missing_skills, matched_skills)
 
     keywords = data['keywords']
     if not isinstance(keywords, dict):
         raise AIInvalidResponseError('keywords must be an object.')
     if 'present' not in keywords or 'missing' not in keywords:
         raise AIInvalidResponseError('keywords must include present and missing lists.')
-    present_keywords = _validate_string_list(keywords['present'], 'keywords.present')
-    missing_keywords = _validate_string_list(keywords['missing'], 'keywords.missing')
+    all_skills = matched_skills + missing_skills
+    raw_present_keywords = _validate_string_list(
+        keywords['present'],
+        'keywords.present',
+    )
+    raw_missing_keywords = _validate_string_list(
+        keywords['missing'],
+        'keywords.missing',
+    )
+    present_keywords = filter_overlapping_terms(raw_present_keywords, all_skills)
+    missing_keywords = filter_overlapping_terms(raw_missing_keywords, all_skills)
 
     suggestions = data['suggestions']
     if not isinstance(suggestions, list):
