@@ -171,6 +171,26 @@ RESUME_TEXT_MAX_CHARS = 15000
 ANALYSIS_MAX_SUGGESTIONS = 8
 ANALYSIS_MAX_LIST_ITEMS = 12
 ANALYSIS_THROTTLE_RATE = '10/hour'
+ANALYSIS_STALE_TIMEOUT_MINUTES = 10
+
+# Celery + Redis configuration (broker only; task status lives in PostgreSQL)
+CELERY_BROKER_URL = config('CELERY_BROKER_URL', default='redis://127.0.0.1:6379/0')
+CELERY_RESULT_BACKEND = None
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_TASK_ACKS_LATE = False
+# NOTE: On Windows with --pool=solo, Celery does NOT enforce task time limits.
+# Real protection comes from AI_TOTAL_DEADLINE_SECONDS in GeminiProvider and the
+# stale-task timeout check on GET /api/v1/analysis/<id>/.
+CELERY_TASK_TIME_LIMIT = 120
+CELERY_TASK_SOFT_TIME_LIMIT = 100
+CELERY_BROKER_CONNECTION_TIMEOUT = 3
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_TASK_PUBLISH_RETRY_POLICY = {
+    'max_retries': 1,
+    'interval_start': 0.2,
+    'interval_step': 0.2,
+    'interval_max': 0.5,
+}
 
 
 # Email

@@ -1,23 +1,29 @@
+import logging
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from kombu.exceptions import KombuError
+from redis.exceptions import RedisError
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 
 from apps.analysis.models import Analysis
-from apps.analysis.providers import (
-    AIInvalidResponseError,
-    AIProviderError,
-    AIRateLimitError,
-)
 from apps.analysis.serializers import (
+    AnalysisAcceptedSerializer,
     AnalysisCreateSerializer,
     AnalysisDetailSerializer,
     AnalysisListSerializer,
 )
-from apps.analysis.services import run_resume_analysis
+from apps.analysis.tasks import mark_analysis_failed, run_analysis_task
 from apps.core.mixins import OwnerQuerysetMixin
 from apps.resumes.models import Resume
+
+logger = logging.getLogger(__name__)
 
 
 class AnalysisCreateThrottle(UserRateThrottle):
@@ -27,7 +33,7 @@ class AnalysisCreateThrottle(UserRateThrottle):
 
 
 class AnalysisListCreateView(OwnerQuerysetMixin, generics.ListCreateAPIView):
-    """List the authenticated user's analyses or create a new analysis."""
+    """List the authenticated user's analyses or queue a new analysis."""
 
     queryset = Analysis.objects.select_related('resume')
     owner_field = 'user'
@@ -53,43 +59,47 @@ class AnalysisListCreateView(OwnerQuerysetMixin, generics.ListCreateAPIView):
         )
         job_description = serializer.validated_data['job_description']
 
-        try:
-            validated_result, model_name = run_resume_analysis(resume, job_description)
-        except AIRateLimitError:
-            return Response(
-                {
-                    'detail': (
-                        'AI rate limit or quota exceeded. Please try again later.'
-                    )
-                },
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
+        enqueue_failed = False
+        analysis = None
+
+        def _enqueue():
+            nonlocal enqueue_failed
+            try:
+                run_analysis_task.apply_async(
+                    args=(analysis.id,),
+                    retry_policy=settings.CELERY_TASK_PUBLISH_RETRY_POLICY,
+                )
+            except (KombuError, RedisError, ConnectionError, OSError) as exc:
+                enqueue_failed = True
+                logger.error(
+                    'Failed to enqueue analysis task (analysis_id=%s, error=%s).',
+                    analysis.id,
+                    type(exc).__name__,
+                )
+                mark_analysis_failed(analysis.id, 'queue_unavailable')
+
+        with transaction.atomic():
+            analysis = Analysis.objects.create(
+                user=request.user,
+                resume=resume,
+                job_description=job_description,
+                status=Analysis.Status.PENDING,
             )
-        except AIInvalidResponseError:
+            transaction.on_commit(_enqueue)
+
+        if enqueue_failed:
             return Response(
                 {
                     'detail': (
-                        'AI returned an invalid analysis response. '
+                        'Analysis queue is currently unavailable. '
                         'Please try again later.'
                     )
                 },
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-        except AIProviderError:
-            return Response(
-                {'detail': 'AI analysis service is unavailable right now.'},
-                status=status.HTTP_502_BAD_GATEWAY,
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        analysis = Analysis.objects.create(
-            user=request.user,
-            resume=resume,
-            job_description=job_description,
-            result=validated_result,
-            alignment_score=validated_result['alignment_score'],
-            model_name=model_name,
-        )
-        output_serializer = AnalysisDetailSerializer(analysis)
-        return Response(output_serializer.data, status=status.HTTP_201_CREATED)
+        output_serializer = AnalysisAcceptedSerializer(analysis)
+        return Response(output_serializer.data, status=status.HTTP_202_ACCEPTED)
 
 
 class AnalysisDetailView(OwnerQuerysetMixin, generics.RetrieveDestroyAPIView):
@@ -99,3 +109,24 @@ class AnalysisDetailView(OwnerQuerysetMixin, generics.RetrieveDestroyAPIView):
     owner_field = 'user'
     permission_classes = [IsAuthenticated]
     serializer_class = AnalysisDetailSerializer
+
+    def get_object(self):
+        analysis = super().get_object()
+        stale_cutoff = timezone.now() - timedelta(
+            minutes=settings.ANALYSIS_STALE_TIMEOUT_MINUTES
+        )
+        if (
+            analysis.status in (Analysis.Status.PENDING, Analysis.Status.PROCESSING)
+            and analysis.created_at < stale_cutoff
+        ):
+            updated = Analysis.objects.filter(
+                pk=analysis.pk,
+                status__in=(Analysis.Status.PENDING, Analysis.Status.PROCESSING),
+            ).update(
+                status=Analysis.Status.FAILED,
+                error_code='timeout',
+                updated_at=timezone.now(),
+            )
+            if updated:
+                analysis.refresh_from_db()
+        return analysis

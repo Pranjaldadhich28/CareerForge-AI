@@ -11,10 +11,20 @@ class AnalysisAdmin(admin.ModelAdmin):
         'id',
         'user',
         'resume',
+        'status',
         'alignment_score',
+        'error_code',
         'model_name',
         'created_at',
     )
-    list_filter = ('model_name', 'created_at')
+    list_filter = ('status', 'error_code', 'model_name', 'created_at')
     search_fields = ('user__email', 'resume__original_filename')
-    readonly_fields = ('alignment_score', 'model_name', 'result', 'created_at')
+    readonly_fields = (
+        'status',
+        'alignment_score',
+        'error_code',
+        'model_name',
+        'result',
+        'created_at',
+        'updated_at',
+    )
