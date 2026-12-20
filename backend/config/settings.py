@@ -152,6 +152,17 @@ MEDIA_ROOT = BASE_DIR / 'media'
 RESUME_MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 RESUME_MAX_PAGES = 10
 
+# AI analysis configuration
+AI_PROVIDER = config('AI_PROVIDER', default='gemini')
+GEMINI_API_KEY = config('GEMINI_API_KEY', default='')
+GEMINI_MODEL = config('GEMINI_MODEL', default='gemini-3.8-flash')
+AI_REQUEST_TIMEOUT_SECONDS = 30
+JD_MIN_LENGTH = 50
+JD_MAX_LENGTH = 8000
+RESUME_TEXT_MAX_CHARS = 15000
+ANALYSIS_MAX_SUGGESTIONS = 8
+ANALYSIS_THROTTLE_RATE = '10/hour'
+
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
@@ -170,6 +181,9 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
+    'DEFAULT_THROTTLE_RATES': {
+        'analysis': ANALYSIS_THROTTLE_RATE,
+    },
 }
 
 # CORS
