@@ -1,12 +1,10 @@
 import type {
+  AnalysisAccepted,
   AnalysisDetail,
   AnalysisSummary,
   CreateAnalysisPayload,
 } from '../types/analysis';
 import { apiClient } from './client';
-
-// Backend AI call has a 30s timeout with one possible retry.
-const ANALYSIS_TIMEOUT_MS = 90_000;
 
 export async function listAnalyses(): Promise<AnalysisSummary[]> {
   const response = await apiClient.get<AnalysisSummary[]>('/api/v1/analysis/');
@@ -20,10 +18,8 @@ export async function getAnalysis(id: number): Promise<AnalysisDetail> {
 
 export async function createAnalysis(
   payload: CreateAnalysisPayload,
-): Promise<AnalysisDetail> {
-  const response = await apiClient.post<AnalysisDetail>('/api/v1/analysis/', payload, {
-    timeout: ANALYSIS_TIMEOUT_MS,
-  });
+): Promise<AnalysisAccepted> {
+  const response = await apiClient.post<AnalysisAccepted>('/api/v1/analysis/', payload);
   return response.data;
 }
 

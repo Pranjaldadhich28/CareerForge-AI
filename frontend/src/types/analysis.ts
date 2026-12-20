@@ -1,3 +1,5 @@
+export type AnalysisStatus = 'pending' | 'processing' | 'done' | 'failed';
+
 export interface ResumeSummary {
   id: number;
   original_filename: string;
@@ -29,22 +31,36 @@ export interface AnalysisResult {
   summary: string;
 }
 
+export interface AnalysisAccepted {
+  id: number;
+  status: AnalysisStatus;
+  resume_id: number;
+  resume_filename: string;
+  created_at: string;
+}
+
 export interface AnalysisSummary {
   id: number;
+  status: AnalysisStatus;
   resume_filename: string;
-  alignment_score: number;
+  alignment_score: number | null;
+  error_code: string;
   created_at: string;
+  updated_at: string;
 }
 
 export interface AnalysisDetail {
   id: number;
+  status: AnalysisStatus;
   resume_id: number;
   resume_filename: string;
   job_description: string;
-  alignment_score: number;
-  result: AnalysisResult;
-  model_name: string;
+  alignment_score: number | null;
+  result: AnalysisResult | null;
+  model_name: string | null;
+  error_code: string;
   created_at: string;
+  updated_at: string;
 }
 
 export interface CreateAnalysisPayload {

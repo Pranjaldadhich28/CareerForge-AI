@@ -41,7 +41,6 @@ export function AnalyzerPage() {
   const [analysisFieldErrors, setAnalysisFieldErrors] = useState<
     Record<string, string>
   >({});
-  const [showHistoryLinkOnError, setShowHistoryLinkOnError] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -146,7 +145,6 @@ export function AnalyzerPage() {
 
     setAnalysisError('');
     setAnalysisFieldErrors({});
-    setShowHistoryLinkOnError(false);
     setIsAnalyzing(true);
 
     try {
@@ -159,7 +157,6 @@ export function AnalyzerPage() {
       const parsed = parseAnalysisError(error, 'create');
       setAnalysisError(parsed.message);
       setAnalysisFieldErrors(parsed.fieldErrors);
-      setShowHistoryLinkOnError(Boolean(parsed.showHistoryLink));
     } finally {
       setIsAnalyzing(false);
     }
@@ -378,14 +375,6 @@ export function AnalyzerPage() {
             className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
           >
             <p>{analysisError}</p>
-            {showHistoryLinkOnError && (
-              <Link
-                to="/analyses"
-                className="mt-2 inline-block font-semibold text-red-800 underline hover:text-red-900 focus:outline-none focus:ring-2 focus:ring-red-500 rounded"
-              >
-                Check History
-              </Link>
-            )}
           </div>
         )}
 
@@ -395,7 +384,7 @@ export function AnalyzerPage() {
             className="mt-5 flex items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800"
           >
             <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
-            <span>Analyzing... this can take 30-60 seconds.</span>
+            <span>Submitting...</span>
           </div>
         )}
 
@@ -408,7 +397,7 @@ export function AnalyzerPage() {
             disabled={!canSubmit}
             className="inline-flex w-full items-center justify-center rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto cursor-pointer"
           >
-            {isAnalyzing ? 'Analyzing...' : 'Run Analysis'}
+            {isAnalyzing ? 'Submitting...' : 'Run Analysis'}
           </button>
         </div>
       </form>

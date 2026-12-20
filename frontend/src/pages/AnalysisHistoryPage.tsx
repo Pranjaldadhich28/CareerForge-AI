@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { deleteAnalysis, listAnalyses } from '../api/analysis';
 import { parseAnalysisError } from '../api/errors';
 import { ConfirmButton } from '../components/ConfirmButton';
-import type { AnalysisSummary } from '../types/analysis';
+import type { AnalysisStatus, AnalysisSummary } from '../types/analysis';
 
 function formatDate(isoDate: string): string {
   const date = new Date(isoDate);
@@ -15,6 +15,25 @@ function formatDate(isoDate: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function statusBadge(status: AnalysisStatus): { label: string; classes: string } {
+  if (status === 'done') {
+    return {
+      label: 'Done',
+      classes: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+    };
+  }
+  if (status === 'failed') {
+    return {
+      label: 'Failed',
+      classes: 'border-red-200 bg-red-50 text-red-700',
+    };
+  }
+  return {
+    label: 'Analyzing',
+    classes: 'border-indigo-200 bg-indigo-50 text-indigo-700',
+  };
 }
 
 function scoreBadgeClasses(score: number): string {
@@ -30,6 +49,7 @@ function scoreBadgeClasses(score: number): string {
 export function AnalysisHistoryPage() {
   const [analyses, setAnalyses] = useState<AnalysisSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
@@ -53,6 +73,20 @@ export function AnalysisHistoryPage() {
       active = false;
     };
   }, []);
+
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    setError('');
+    try {
+      const data = await listAnalyses();
+      setAnalyses(data);
+    } catch (err) {
+      const parsed = parseAnalysisError(err, 'analysis');
+      setError(parsed.message);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const handleDelete = async (id: number) => {
     setDeletingId(id);
@@ -80,12 +114,22 @@ export function AnalysisHistoryPage() {
             Review your saved resume vs job description estimated alignment reports.
           </p>
         </div>
-        <Link
-          to="/analyzer"
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
-        >
-          New Analysis
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={isLoading || isRefreshing}
+            onClick={handleRefresh}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+          >
+            {isRefreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
+          <Link
+            to="/analyzer"
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+          >
+            New Analysis
+          </Link>
+        </div>
       </div>
 
       {error && (
@@ -119,49 +163,65 @@ export function AnalysisHistoryPage() {
           </div>
         ) : (
           <ul className="space-y-4">
-            {analyses.map((item) => (
-              <li
-                key={item.id}
-                className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-slate-300"
-              >
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <Link
-                    to={`/analyses/${item.id}`}
-                    className="min-w-0 flex-1 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span className="truncate text-base font-semibold text-slate-900 hover:text-indigo-700">
-                        {item.resume_filename}
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${scoreBadgeClasses(
-                          item.alignment_score,
-                        )}`}
-                      >
-                        {item.alignment_score}/100 est.
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-500">
-                      Created {formatDate(item.created_at)}
-                    </p>
-                  </Link>
+            {analyses.map((item) => {
+              const badge = statusBadge(item.status);
+              const showScore = item.status === 'done' && item.alignment_score !== null;
 
-                  <div className="flex items-start gap-2 sm:items-center">
+              return (
+                <li
+                  key={item.id}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-slate-300"
+                >
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                     <Link
                       to={`/analyses/${item.id}`}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="min-w-0 flex-1 rounded focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     >
-                      View
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="truncate text-base font-semibold text-slate-900 hover:text-indigo-700">
+                          {item.resume_filename}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${badge.classes}`}
+                        >
+                          {badge.label}
+                        </span>
+                        {showScore ? (
+                          <span
+                            className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${scoreBadgeClasses(
+                              item.alignment_score ?? 0,
+                            )}`}
+                          >
+                            {item.alignment_score}/100 est.
+                          </span>
+                        ) : (
+                          <span className="shrink-0 text-xs font-medium text-slate-400">
+                            &mdash;
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Created {formatDate(item.created_at)}
+                      </p>
                     </Link>
-                    <ConfirmButton
-                      label="Delete"
-                      isBusy={deletingId === item.id}
-                      onConfirm={() => handleDelete(item.id)}
-                    />
+
+                    <div className="flex items-start gap-2 sm:items-center">
+                      <Link
+                        to={`/analyses/${item.id}`}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        View
+                      </Link>
+                      <ConfirmButton
+                        label="Delete"
+                        isBusy={deletingId === item.id}
+                        onConfirm={() => handleDelete(item.id)}
+                      />
+                    </div>
                   </div>
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

@@ -54,12 +54,26 @@ export function parseApiError(error: unknown, fallbackMessage: string): ParsedAp
   return { message: generalMessage, fieldErrors };
 }
 
-export interface ParsedAnalysisError extends ParsedApiError {
-  showHistoryLink?: boolean;
+/**
+ * Map backend safe analysis error codes to friendly English messages.
+ */
+export function getAnalysisErrorMessage(errorCode: string): string {
+  switch (errorCode) {
+    case 'ai_busy':
+      return 'The AI service was busy. Please try again in a few minutes.';
+    case 'rate_limited':
+      return 'The AI service rate limit was reached. Please try again later.';
+    case 'invalid_response':
+      return 'The AI returned an unusable response. Please try again.';
+    case 'timeout':
+      return 'The analysis took too long and was stopped. Please try again.';
+    case 'queue_unavailable':
+      return 'The analysis queue is unavailable right now. Please try again later.';
+    case 'internal':
+    default:
+      return 'Something went wrong while analyzing. Please try again.';
+  }
 }
-
-const TIMEOUT_OR_NETWORK_ANALYSIS_MESSAGE =
-  'This is taking longer than expected. Your analysis may still have completed, so please check your History before trying again.';
 
 /**
  * Map resume/analysis API failures to safe, user-friendly English messages.
@@ -67,7 +81,7 @@ const TIMEOUT_OR_NETWORK_ANALYSIS_MESSAGE =
 export function parseAnalysisError(
   error: unknown,
   context: 'create' | 'resume' | 'analysis',
-): ParsedAnalysisError {
+): ParsedApiError {
   if (!axios.isAxiosError(error)) {
     return {
       message: 'Something went wrong. Please try again.',
@@ -80,14 +94,6 @@ export function parseAnalysisError(
     (typeof error.message === 'string' &&
       error.message.toLowerCase().includes('timeout'));
   const isNetworkError = !error.response || error.message === 'Network Error';
-
-  if (context === 'create' && (isTimeout || isNetworkError)) {
-    return {
-      message: TIMEOUT_OR_NETWORK_ANALYSIS_MESSAGE,
-      fieldErrors: {},
-      showHistoryLink: true,
-    };
-  }
 
   if (isTimeout || isNetworkError) {
     return {
@@ -113,6 +119,14 @@ export function parseAnalysisError(
   if (status === 429) {
     return {
       message: 'Too many analyses requested. Please try again later.',
+      fieldErrors: {},
+    };
+  }
+
+  if (status === 503 && context === 'create') {
+    return {
+      message:
+        'The analysis service is unavailable right now. Please try again in a few minutes.',
       fieldErrors: {},
     };
   }
