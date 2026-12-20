@@ -145,6 +145,13 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 
+# Private media storage for uploaded resumes (do NOT serve publicly via URLs).
+MEDIA_URL = 'media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
+RESUME_MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
+RESUME_MAX_PAGES = 10
+
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
