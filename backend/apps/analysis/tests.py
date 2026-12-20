@@ -1,9 +1,13 @@
+import json
+import logging
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
+from google.genai import errors as genai_errors
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -11,7 +15,10 @@ from apps.analysis.models import Analysis
 from apps.analysis.providers import (
     AIInvalidResponseError,
     AIProvider,
+    AIProviderError,
     AIRateLimitError,
+    GeminiProvider,
+    get_ai_provider,
 )
 from apps.analysis.services import build_analysis_prompt
 from apps.resumes.models import Resume
@@ -489,6 +496,402 @@ def test_list_items_over_12_truncated_silently(client_a, resume_a, monkeypatch):
     saved = Analysis.objects.get(pk=response.data['id'])
     assert saved.result['matched_skills'] == skills_15[:12]
     assert saved.result['keywords']['present'] == keywords_15[:12]
+
+
+class _FakeAPIError(genai_errors.APIError):
+    """Lightweight APIError test double with controlled status code."""
+
+    def __init__(self, code, message='Simulated error', status_text=''):
+        self.code = code
+        self.message = message
+        self.status = status_text
+        Exception.__init__(self, f'{code} {message}')
+
+
+def _make_fake_genai_client(outcomes, recorded_calls):
+    """Return a fake genai.Client class producing queued outcomes."""
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            recorded_calls.append({'model': model, 'config': config})
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return SimpleNamespace(text=json.dumps(outcome))
+
+    class FakeClient:
+        def __init__(self, api_key, http_options):
+            self.api_key = api_key
+            self.http_options = http_options
+            self.models = FakeModels()
+
+    return FakeClient
+
+
+@pytest.mark.django_db
+def test_gemini_503_retries_and_succeeds(
+    client_a,
+    resume_a,
+    monkeypatch,
+    caplog,
+):
+    recorded_calls = []
+    outcomes = [_FakeAPIError(503, 'Overloaded'), valid_ai_payload()]
+    fake_client_cls = _make_fake_genai_client(outcomes, recorded_calls)
+    sleeps = []
+
+    monkeypatch.setattr('google.genai.Client', fake_client_cls)
+    monkeypatch.setattr(
+        'apps.analysis.providers.time.sleep',
+        lambda s: sleeps.append(s),
+    )
+
+    provider = GeminiProvider(
+        api_key='fake-secret-key-value',
+        model_name='gemini-3.8-flash',
+        timeout_seconds=20,
+        fallback_models=('gemini-3.5-flash-lite',),
+        max_retries=2,
+        backoff_seconds=(2, 4),
+        total_deadline_seconds=75,
+    )
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    with caplog.at_level(logging.WARNING, logger='apps.analysis.providers'):
+        response = client_a.post(
+            ANALYSIS_URL,
+            {'resume_id': resume_a.id, 'job_description': VALID_JD},
+            format='json',
+        )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert sleeps == [2]
+    assert [c['model'] for c in recorded_calls] == [
+        'gemini-3.8-flash',
+        'gemini-3.8-flash',
+    ]
+    assert response.data['model_name'] == 'gemini-3.8-flash'
+    assert Analysis.objects.get(pk=response.data['id']).model_name == (
+        'gemini-3.8-flash'
+    )
+    assert 'gemini-3.8-flash' in caplog.text
+    assert 'status=503' in caplog.text
+    assert 'attempt=1' in caplog.text
+    assert 'fake-secret-key-value' not in caplog.text
+    assert 'Alice built APIs' not in caplog.text
+    assert VALID_JD not in caplog.text
+
+
+@pytest.mark.django_db
+def test_gemini_503_exhausted_then_fallback_succeeds(
+    client_a,
+    resume_a,
+    monkeypatch,
+):
+    recorded_calls = []
+    outcomes = [
+        _FakeAPIError(503, 'Busy 1'),
+        _FakeAPIError(503, 'Busy 2'),
+        _FakeAPIError(503, 'Busy 3'),
+        valid_ai_payload(alignment_score=82),
+    ]
+    fake_client_cls = _make_fake_genai_client(outcomes, recorded_calls)
+    sleeps = []
+
+    monkeypatch.setattr('google.genai.Client', fake_client_cls)
+    monkeypatch.setattr(
+        'apps.analysis.providers.time.sleep',
+        lambda s: sleeps.append(s),
+    )
+
+    provider = GeminiProvider(
+        api_key='fake-key',
+        model_name='gemini-3.8-flash',
+        timeout_seconds=20,
+        fallback_models=('gemini-3.5-flash-lite',),
+        max_retries=2,
+        backoff_seconds=(2, 4),
+        total_deadline_seconds=75,
+    )
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    response = client_a.post(
+        ANALYSIS_URL,
+        {'resume_id': resume_a.id, 'job_description': VALID_JD},
+        format='json',
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert sleeps == [2, 4]
+    assert [c['model'] for c in recorded_calls] == [
+        'gemini-3.8-flash',
+        'gemini-3.8-flash',
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+    ]
+    assert response.data['model_name'] == 'gemini-3.5-flash-lite'
+    assert Analysis.objects.get(pk=response.data['id']).model_name == (
+        'gemini-3.5-flash-lite'
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('failure', [_FakeAPIError(504, 'Timeout'), TimeoutError()])
+def test_gemini_504_or_timeout_skips_retry_and_uses_fallback(
+    client_a,
+    resume_a,
+    monkeypatch,
+    failure,
+):
+    recorded_calls = []
+    outcomes = [failure, valid_ai_payload(alignment_score=74)]
+    fake_client_cls = _make_fake_genai_client(outcomes, recorded_calls)
+    sleeps = []
+
+    monkeypatch.setattr('google.genai.Client', fake_client_cls)
+    monkeypatch.setattr(
+        'apps.analysis.providers.time.sleep',
+        lambda s: sleeps.append(s),
+    )
+
+    provider = GeminiProvider(
+        api_key='fake-key',
+        model_name='gemini-3.8-flash',
+        timeout_seconds=20,
+        fallback_models=('gemini-3.5-flash-lite',),
+        max_retries=2,
+        backoff_seconds=(2, 4),
+        total_deadline_seconds=75,
+    )
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    response = client_a.post(
+        ANALYSIS_URL,
+        {'resume_id': resume_a.id, 'job_description': VALID_JD},
+        format='json',
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert sleeps == []
+    assert [c['model'] for c in recorded_calls] == [
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+    ]
+    assert response.data['model_name'] == 'gemini-3.5-flash-lite'
+
+
+@pytest.mark.django_db
+def test_gemini_all_models_fail_returns_502_and_saves_nothing(
+    client_a,
+    resume_a,
+    monkeypatch,
+):
+    recorded_calls = []
+    outcomes = [
+        _FakeAPIError(503, 'Busy 1'),
+        _FakeAPIError(503, 'Busy 2'),
+        _FakeAPIError(503, 'Busy 3'),
+        _FakeAPIError(504, 'Fallback timeout'),
+    ]
+    fake_client_cls = _make_fake_genai_client(outcomes, recorded_calls)
+    sleeps = []
+
+    monkeypatch.setattr('google.genai.Client', fake_client_cls)
+    monkeypatch.setattr(
+        'apps.analysis.providers.time.sleep',
+        lambda s: sleeps.append(s),
+    )
+
+    provider = GeminiProvider(
+        api_key='fake-key',
+        model_name='gemini-3.8-flash',
+        timeout_seconds=20,
+        fallback_models=('gemini-3.5-flash-lite',),
+        max_retries=2,
+        backoff_seconds=(2, 4),
+        total_deadline_seconds=75,
+    )
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    response = client_a.post(
+        ANALYSIS_URL,
+        {'resume_id': resume_a.id, 'job_description': VALID_JD},
+        format='json',
+    )
+
+    assert response.status_code == status.HTTP_502_BAD_GATEWAY
+    assert Analysis.objects.count() == 0
+    assert len(recorded_calls) == 4
+    assert sleeps == [2, 4]
+
+
+@pytest.mark.django_db
+def test_gemini_429_does_not_retry_or_fallback(client_a, resume_a, monkeypatch):
+    recorded_calls = []
+    outcomes = [
+        _FakeAPIError(429, 'Quota exceeded', status_text='RESOURCE_EXHAUSTED'),
+        valid_ai_payload(),
+    ]
+    fake_client_cls = _make_fake_genai_client(outcomes, recorded_calls)
+    sleeps = []
+
+    monkeypatch.setattr('google.genai.Client', fake_client_cls)
+    monkeypatch.setattr(
+        'apps.analysis.providers.time.sleep',
+        lambda s: sleeps.append(s),
+    )
+
+    provider = GeminiProvider(
+        api_key='fake-key',
+        model_name='gemini-3.8-flash',
+        timeout_seconds=20,
+        fallback_models=('gemini-3.5-flash-lite',),
+        max_retries=2,
+        backoff_seconds=(2, 4),
+        total_deadline_seconds=75,
+    )
+    monkeypatch.setattr('apps.analysis.services.get_ai_provider', lambda: provider)
+
+    response = client_a.post(
+        ANALYSIS_URL,
+        {'resume_id': resume_a.id, 'job_description': VALID_JD},
+        format='json',
+    )
+
+    assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert sleeps == []
+    assert len(recorded_calls) == 1
+    assert Analysis.objects.count() == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('status_code', [400, 401, 404])
+def test_gemini_non_retryable_status_fails_fast(monkeypatch, status_code):
+    recorded_calls = []
+    outcomes = [_FakeAPIError(status_code, 'Client error'), valid_ai_payload()]
+    fake_client_cls = _make_fake_genai_client(outcomes, recorded_calls)
+    sleeps = []
+
+    monkeypatch.setattr('google.genai.Client', fake_client_cls)
+    monkeypatch.setattr(
+        'apps.analysis.providers.time.sleep',
+        lambda s: sleeps.append(s),
+    )
+
+    provider = GeminiProvider(
+        api_key='fake-key',
+        model_name='gemini-3.8-flash',
+        timeout_seconds=20,
+        fallback_models=('gemini-3.5-flash-lite',),
+        max_retries=2,
+        backoff_seconds=(2, 4),
+        total_deadline_seconds=75,
+    )
+
+    with pytest.raises(AIProviderError):
+        provider.generate_structured('prompt', {})
+
+    assert sleeps == []
+    assert len(recorded_calls) == 1
+
+
+@pytest.mark.django_db
+def test_gemini_stops_when_deadline_exceeded(monkeypatch):
+    recorded_calls = []
+    outcomes = [_FakeAPIError(503, 'Overloaded'), valid_ai_payload()]
+    fake_client_cls = _make_fake_genai_client(outcomes, recorded_calls)
+    sleeps = []
+    clock_values = iter([100.0, 100.0, 174.0])
+
+    monkeypatch.setattr('google.genai.Client', fake_client_cls)
+    monkeypatch.setattr(
+        'apps.analysis.providers.time.monotonic',
+        lambda: next(clock_values),
+    )
+    monkeypatch.setattr(
+        'apps.analysis.providers.time.sleep',
+        lambda s: sleeps.append(s),
+    )
+
+    provider = GeminiProvider(
+        api_key='fake-key',
+        model_name='gemini-3.8-flash',
+        timeout_seconds=20,
+        fallback_models=('gemini-3.5-flash-lite',),
+        max_retries=2,
+        backoff_seconds=(2, 4),
+        total_deadline_seconds=75,
+    )
+
+    with pytest.raises(AIProviderError):
+        provider.generate_structured('prompt', {})
+
+    assert sleeps == []
+    assert len(recorded_calls) == 1
+
+
+@pytest.mark.django_db
+def test_gemini_thinking_config_and_safe_fallback(monkeypatch):
+    recorded_calls = []
+    outcomes = [
+        _FakeAPIError(400, 'thinking_level is not supported for this model'),
+        valid_ai_payload(),
+        valid_ai_payload(),
+    ]
+    fake_client_cls = _make_fake_genai_client(outcomes, recorded_calls)
+    monkeypatch.setattr('google.genai.Client', fake_client_cls)
+
+    provider_v3 = GeminiProvider(
+        api_key='fake-key',
+        model_name='gemini-3.8-flash',
+        timeout_seconds=20,
+    )
+    provider_v3.generate_structured('prompt', {})
+    assert recorded_calls[0]['config'].thinking_config is not None
+    assert recorded_calls[0]['config'].thinking_config.thinking_level.value == (
+        'MINIMAL'
+    )
+    assert recorded_calls[1]['config'].thinking_config is None
+
+    provider_v25 = GeminiProvider(
+        api_key='fake-key',
+        model_name='gemini-2.5-flash',
+        timeout_seconds=20,
+    )
+    provider_v25.generate_structured('prompt', {})
+    assert recorded_calls[2]['config'].thinking_config is not None
+    assert recorded_calls[2]['config'].thinking_config.thinking_budget == 0
+
+
+@pytest.mark.django_db
+def test_provider_instances_are_fresh_and_do_not_leak_model_name(
+    monkeypatch,
+    settings,
+):
+    settings.GEMINI_API_KEY = 'fake-key'
+    settings.GEMINI_MODEL = 'gemini-3.8-flash'
+    settings.GEMINI_FALLBACK_MODELS = ['gemini-3.5-flash-lite']
+
+    p1 = get_ai_provider()
+    p2 = get_ai_provider()
+    assert p1 is not p2
+
+    recorded_calls = []
+    outcomes = [
+        _FakeAPIError(504, 'Primary timeout'),
+        valid_ai_payload(),
+        valid_ai_payload(),
+    ]
+    monkeypatch.setattr(
+        'google.genai.Client',
+        _make_fake_genai_client(outcomes, recorded_calls),
+    )
+
+    p1.generate_structured('prompt 1', {})
+    p2.generate_structured('prompt 2', {})
+
+    assert p1.last_model_name == 'gemini-3.5-flash-lite'
+    assert p2.last_model_name == 'gemini-3.8-flash'
 
 
 @pytest.mark.django_db

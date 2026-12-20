@@ -189,7 +189,12 @@ def run_resume_analysis(
                 system_instruction=ANALYSIS_SYSTEM_INSTRUCTION,
             )
             validated = validate_analysis_result(raw_result)
-            return validated, active_provider.model_name
+            used_model = getattr(
+                active_provider,
+                'last_model_name',
+                active_provider.model_name,
+            )
+            return validated, used_model
         except AIInvalidResponseError as exc:
             last_error = exc
 
