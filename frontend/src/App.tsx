@@ -2,6 +2,9 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Navbar } from './components/Navbar';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthProvider';
+import { AnalysisHistoryPage } from './pages/AnalysisHistoryPage';
+import { AnalysisResultPage } from './pages/AnalysisResultPage';
+import { AnalyzerPage } from './pages/AnalyzerPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
@@ -22,6 +25,30 @@ export function App() {
               element={
                 <ProtectedRoute>
                   <DashboardPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/analyzer"
+              element={
+                <ProtectedRoute>
+                  <AnalyzerPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/analyses"
+              element={
+                <ProtectedRoute>
+                  <AnalysisHistoryPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/analyses/:id"
+              element={
+                <ProtectedRoute>
+                  <AnalysisResultPage />
                 </ProtectedRoute>
               }
             />

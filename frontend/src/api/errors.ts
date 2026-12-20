@@ -53,3 +53,79 @@ export function parseApiError(error: unknown, fallbackMessage: string): ParsedAp
 
   return { message: generalMessage, fieldErrors };
 }
+
+export interface ParsedAnalysisError extends ParsedApiError {
+  showHistoryLink?: boolean;
+}
+
+const TIMEOUT_OR_NETWORK_ANALYSIS_MESSAGE =
+  'This is taking longer than expected. Your analysis may still have completed, so please check your History before trying again.';
+
+/**
+ * Map resume/analysis API failures to safe, user-friendly English messages.
+ */
+export function parseAnalysisError(
+  error: unknown,
+  context: 'create' | 'resume' | 'analysis',
+): ParsedAnalysisError {
+  if (!axios.isAxiosError(error)) {
+    return {
+      message: 'Something went wrong. Please try again.',
+      fieldErrors: {},
+    };
+  }
+
+  const isTimeout =
+    error.code === 'ECONNABORTED' ||
+    (typeof error.message === 'string' &&
+      error.message.toLowerCase().includes('timeout'));
+  const isNetworkError = !error.response || error.message === 'Network Error';
+
+  if (context === 'create' && (isTimeout || isNetworkError)) {
+    return {
+      message: TIMEOUT_OR_NETWORK_ANALYSIS_MESSAGE,
+      fieldErrors: {},
+      showHistoryLink: true,
+    };
+  }
+
+  if (isTimeout || isNetworkError) {
+    return {
+      message:
+        'Unable to reach the server. Please check your connection and try again.',
+      fieldErrors: {},
+    };
+  }
+
+  const status = error.response?.status;
+
+  if (status === 400) {
+    return parseApiError(error, 'Please review the submitted details and try again.');
+  }
+
+  if (status === 404) {
+    return {
+      message: context === 'analysis' ? 'Analysis not found.' : 'Resume not found.',
+      fieldErrors: {},
+    };
+  }
+
+  if (status === 429) {
+    return {
+      message: 'Too many analyses requested. Please try again later.',
+      fieldErrors: {},
+    };
+  }
+
+  if (status === 502 || status === 503 || status === 504) {
+    return {
+      message: 'The AI service is busy right now. Please try again in a few minutes.',
+      fieldErrors: {},
+    };
+  }
+
+  return {
+    message: 'Unable to complete the request right now. Please try again later.',
+    fieldErrors: {},
+  };
+}

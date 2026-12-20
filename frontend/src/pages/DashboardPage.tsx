@@ -1,11 +1,7 @@
+import { Link } from 'react-router-dom';
 import { useAuth } from '../context/authContext';
 
-const MODULES = [
-  {
-    title: 'Resume Analyzer',
-    description:
-      'Upload a PDF resume and compare it against a target job description for skill gaps and evidence-based suggestions.',
-  },
+const COMING_SOON_MODULES = [
   {
     title: 'Voice Interview',
     description:
@@ -31,13 +27,42 @@ export function DashboardPage() {
         </h1>
         <p className="mt-2 text-sm text-slate-600">
           Signed in as <span className="font-medium text-slate-800">{user?.email}</span>
-          . CareerForge AI modules are listed below and will roll out in upcoming
-          phases.
+          . Launch the Resume Analyzer below or explore upcoming modules.
         </p>
       </section>
 
       <section className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-        {MODULES.map((module) => (
+        <article className="flex flex-col justify-between rounded-xl border border-indigo-200 bg-white p-6 shadow-xs">
+          <div>
+            <div className="flex items-start justify-between gap-3">
+              <h2 className="text-lg font-semibold text-slate-900">Resume Analyzer</h2>
+              <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+                Ready
+              </span>
+            </div>
+            <p className="mt-3 text-sm leading-6 text-slate-600">
+              Upload a PDF resume and compare it against a target job description for
+              skill gaps and evidence-based suggestions.
+            </p>
+          </div>
+
+          <div className="mt-6 flex flex-col gap-2">
+            <Link
+              to="/analyzer"
+              className="inline-flex w-full items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+            >
+              Open Resume Analyzer
+            </Link>
+            <Link
+              to="/analyses"
+              className="inline-flex w-full items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              View analysis history
+            </Link>
+          </div>
+        </article>
+
+        {COMING_SOON_MODULES.map((module) => (
           <article
             key={module.title}
             className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 shadow-xs"

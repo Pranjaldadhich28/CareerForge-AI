@@ -34,9 +34,21 @@ export function Navbar() {
               </span>
               <Link
                 to="/dashboard"
-                className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="rounded-lg px-2.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:px-3"
               >
                 Dashboard
+              </Link>
+              <Link
+                to="/analyzer"
+                className="rounded-lg px-2.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:px-3"
+              >
+                Analyzer
+              </Link>
+              <Link
+                to="/analyses"
+                className="rounded-lg px-2.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:px-3"
+              >
+                History
               </Link>
               <button
                 type="button"
