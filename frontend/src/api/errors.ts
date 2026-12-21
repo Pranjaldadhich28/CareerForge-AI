@@ -143,3 +143,103 @@ export function parseAnalysisError(
     fieldErrors: {},
   };
 }
+
+/**
+ * Map backend safe interview error codes to friendly English messages.
+ */
+export function getInterviewErrorMessage(errorCode: string): string {
+  switch (errorCode) {
+    case 'ai_busy':
+      return 'The AI service was busy. Please try again in a few minutes.';
+    case 'rate_limited':
+      return 'The AI service rate limit was reached. Please try again later.';
+    case 'invalid_response':
+      return 'The AI returned an unusable response. Please try again.';
+    case 'timeout':
+      return 'The interview task took too long and was stopped. Please try again.';
+    case 'queue_unavailable':
+      return 'The interview queue is unavailable right now. Please try again later.';
+    case 'internal':
+    default:
+      return 'Something went wrong while processing the interview. Please try again.';
+  }
+}
+
+/**
+ * Map interview API failures to safe, user-friendly English messages.
+ */
+export function parseInterviewError(
+  error: unknown,
+  context: 'create' | 'session' | 'answer' | 'finish',
+): ParsedApiError {
+  if (!axios.isAxiosError(error)) {
+    return {
+      message: 'Something went wrong. Please try again.',
+      fieldErrors: {},
+    };
+  }
+
+  const isTimeout =
+    error.code === 'ECONNABORTED' ||
+    (typeof error.message === 'string' &&
+      error.message.toLowerCase().includes('timeout'));
+  const isNetworkError = !error.response || error.message === 'Network Error';
+
+  if (isTimeout || isNetworkError) {
+    return {
+      message:
+        'Unable to reach the server. Please check your connection and try again.',
+      fieldErrors: {},
+    };
+  }
+
+  const status = error.response?.status;
+
+  if (status === 400) {
+    return parseApiError(error, 'Please review your input and try again.');
+  }
+
+  if (status === 404) {
+    return {
+      message: context === 'create' ? 'Resume not found.' : 'Interview not found.',
+      fieldErrors: {},
+    };
+  }
+
+  if (status === 409 && context === 'answer') {
+    return {
+      message: 'This question has already been answered or skipped.',
+      fieldErrors: {},
+    };
+  }
+
+  if (status === 429) {
+    return {
+      message:
+        context === 'finish'
+          ? 'Too many evaluation requests. Please try again later.'
+          : "You've started too many interviews. Please try again later.",
+      fieldErrors: {},
+    };
+  }
+
+  if (status === 503 && (context === 'create' || context === 'finish')) {
+    return {
+      message:
+        'The interview service is unavailable right now. Please try again in a few minutes.',
+      fieldErrors: {},
+    };
+  }
+
+  if (status === 502 || status === 503 || status === 504) {
+    return {
+      message: 'The AI service is busy right now. Please try again in a few minutes.',
+      fieldErrors: {},
+    };
+  }
+
+  return {
+    message: 'Unable to complete the request right now. Please try again later.',
+    fieldErrors: {},
+  };
+}

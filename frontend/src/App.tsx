@@ -6,6 +6,9 @@ import { AnalysisHistoryPage } from './pages/AnalysisHistoryPage';
 import { AnalysisResultPage } from './pages/AnalysisResultPage';
 import { AnalyzerPage } from './pages/AnalyzerPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { InterviewHistoryPage } from './pages/InterviewHistoryPage';
+import { InterviewNewPage } from './pages/InterviewNewPage';
+import { InterviewSessionPage } from './pages/InterviewSessionPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
@@ -49,6 +52,30 @@ export function App() {
               element={
                 <ProtectedRoute>
                   <AnalysisResultPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/interviews"
+              element={
+                <ProtectedRoute>
+                  <InterviewHistoryPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/interviews/new"
+              element={
+                <ProtectedRoute>
+                  <InterviewNewPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/interviews/:id"
+              element={
+                <ProtectedRoute>
+                  <InterviewSessionPage />
                 </ProtectedRoute>
               }
             />

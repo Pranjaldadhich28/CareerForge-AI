@@ -50,6 +50,12 @@ export function Navbar() {
               >
                 History
               </Link>
+              <Link
+                to="/interviews"
+                className="rounded-lg px-2.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:px-3"
+              >
+                Interviews
+              </Link>
               <button
                 type="button"
                 onClick={handleLogout}

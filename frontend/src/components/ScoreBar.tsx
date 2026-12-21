@@ -1,8 +1,14 @@
 interface ScoreBarProps {
   score: number;
+  title?: string;
+  subtitle?: string;
 }
 
-export function ScoreBar({ score }: ScoreBarProps) {
+export function ScoreBar({
+  score,
+  title = 'Estimated alignment',
+  subtitle = 'This is an estimate based on visible resume evidence, not a guaranteed ATS score.',
+}: ScoreBarProps) {
   const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
 
   let barColorClass = 'bg-amber-500';
@@ -20,11 +26,8 @@ export function ScoreBar({ score }: ScoreBarProps) {
     <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <p className="text-sm font-semibold text-slate-900">Estimated alignment</p>
-          <p className="mt-0.5 text-xs text-slate-500">
-            This is an estimate based on visible resume evidence, not a guaranteed ATS
-            score.
-          </p>
+          <p className="text-sm font-semibold text-slate-900">{title}</p>
+          <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>
         </div>
         <div className="flex items-baseline gap-1">
           <span className={`text-3xl font-bold tracking-tight ${textColorClass}`}>
