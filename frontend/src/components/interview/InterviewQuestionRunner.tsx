@@ -1,8 +1,10 @@
 import axios from 'axios';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseInterviewError } from '../../api/errors';
 import { finishInterview, submitInterviewAnswer } from '../../api/interviews';
 import { useAuth } from '../../context/authContext';
+import { useSpeechRecognition } from '../../hooks/useSpeechRecognition';
+import { useSpeechSynthesis } from '../../hooks/useSpeechSynthesis';
 import type { InterviewDetail, InterviewQuestion } from '../../types/interview';
 import {
   buildInterviewDraftKey,
@@ -10,6 +12,14 @@ import {
   removeInterviewDraft,
   writeInterviewDraft,
 } from '../../utils/interviewDrafts';
+import {
+  VOICE_ERROR_LENGTH_LIMIT,
+  readVoiceConsentAccepted,
+  readVoiceModeEnabled,
+  writeVoiceConsentAccepted,
+  writeVoiceModeEnabled,
+} from '../../utils/voiceSupport';
+import { VoiceAnswerControls } from './VoiceAnswerControls';
 
 const ANSWER_MIN_CHARS = 10;
 const ANSWER_MAX_CHARS = 3000;
@@ -71,6 +81,105 @@ export function InterviewQuestionRunner({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isConfirmingFinish, setIsConfirmingFinish] = useState(false);
   const [isFinishing, setIsFinishing] = useState(false);
+  const [voiceMode, setVoiceMode] = useState<boolean>(() => readVoiceModeEnabled());
+  const [consentAccepted, setConsentAccepted] = useState<boolean>(() =>
+    readVoiceConsentAccepted(),
+  );
+  const [consentPending, setConsentPending] = useState(false);
+  const [showCaptions, setShowCaptions] = useState(true);
+  const [limitNotice, setLimitNotice] = useState<string | null>(null);
+
+  const activeOrderRef = useRef(activeOrder);
+  const limitTimeoutRef = useRef<number | null>(null);
+  const stopMicForLimitRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    activeOrderRef.current = activeOrder;
+  }, [activeOrder]);
+
+  useEffect(() => {
+    return () => {
+      if (limitTimeoutRef.current !== null) {
+        window.clearTimeout(limitTimeoutRef.current);
+        limitTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  const updateDraftForOrder = useCallback(
+    (order: number, updater: (prev: string) => string) => {
+      setDraftsByOrder((prev) => {
+        const current = prev[order] ?? '';
+        const capped = updater(current).slice(0, ANSWER_MAX_CHARS);
+        if (userId) {
+          writeInterviewDraft(
+            buildInterviewDraftKey(userId, session.id, order),
+            capped,
+          );
+        }
+        return { ...prev, [order]: capped };
+      });
+    },
+    [session.id, userId],
+  );
+
+  const handleFinalTranscript = useCallback(
+    (rawChunk: string) => {
+      const cleanChunk = rawChunk.trim();
+      if (!cleanChunk) {
+        return;
+      }
+
+      const targetOrder = activeOrderRef.current;
+      updateDraftForOrder(targetOrder, (prev) => {
+        if (prev.length >= ANSWER_MAX_CHARS) {
+          if (limitTimeoutRef.current === null) {
+            limitTimeoutRef.current = window.setTimeout(() => {
+              limitTimeoutRef.current = null;
+              stopMicForLimitRef.current();
+            }, 0);
+          }
+          return prev;
+        }
+
+        const separator = prev.length > 0 && !/\s$/.test(prev) ? ' ' : '';
+        const next = `${prev}${separator}${cleanChunk}`;
+        if (next.length >= ANSWER_MAX_CHARS && limitTimeoutRef.current === null) {
+          limitTimeoutRef.current = window.setTimeout(() => {
+            limitTimeoutRef.current = null;
+            stopMicForLimitRef.current();
+          }, 0);
+        }
+        return next;
+      });
+    },
+    [updateDraftForOrder],
+  );
+
+  const tts = useSpeechSynthesis();
+  const speech = useSpeechRecognition({
+    lang: 'en-IN',
+    onFinalTranscript: handleFinalTranscript,
+    onBeforeStart: tts.cancel,
+  });
+
+  useEffect(() => {
+    stopMicForLimitRef.current = () => {
+      speech.stop({ reasonMessage: VOICE_ERROR_LENGTH_LIMIT, flushInterim: false });
+      setLimitNotice(VOICE_ERROR_LENGTH_LIMIT);
+    };
+  }, [speech]);
+
+  const stopAllVoice = () => {
+    if (limitTimeoutRef.current !== null) {
+      window.clearTimeout(limitTimeoutRef.current);
+      limitTimeoutRef.current = null;
+    }
+    speech.abort();
+    tts.cancel();
+    setConsentPending(false);
+    setLimitNotice(null);
+  };
 
   const activeQuestion =
     questions.find((q) => q.order === activeOrder) ?? questions[0] ?? null;
@@ -118,14 +227,62 @@ export function InterviewQuestionRunner({
   const isDraftValid = trimmedLen >= ANSWER_MIN_CHARS && trimmedLen <= ANSWER_MAX_CHARS;
 
   const handleDraftChange = (nextValue: string) => {
-    const capped = nextValue.slice(0, ANSWER_MAX_CHARS);
-    setDraftsByOrder((prev) => ({ ...prev, [activeQuestion.order]: capped }));
-    if (userId) {
-      writeInterviewDraft(
-        buildInterviewDraftKey(userId, session.id, activeQuestion.order),
-        capped,
-      );
+    updateDraftForOrder(activeQuestion.order, () => nextValue);
+    if (nextValue.length < ANSWER_MAX_CHARS && limitNotice) {
+      setLimitNotice(null);
     }
+  };
+
+  const handleToggleVoiceMode = (enabled: boolean) => {
+    setVoiceMode(enabled);
+    writeVoiceModeEnabled(enabled);
+    if (!enabled) {
+      speech.abort();
+      setConsentPending(false);
+      setLimitNotice(null);
+    }
+  };
+
+  const startMicNow = () => {
+    if (isSubmitting || isFinishing || tts.isSpeaking) {
+      return;
+    }
+    if (currentDraft.length >= ANSWER_MAX_CHARS) {
+      setLimitNotice(VOICE_ERROR_LENGTH_LIMIT);
+      return;
+    }
+    setLimitNotice(null);
+    tts.cancel();
+    speech.start();
+  };
+
+  const handleStartMic = () => {
+    if (isSubmitting || isFinishing || tts.isSpeaking) {
+      return;
+    }
+    if (currentDraft.length >= ANSWER_MAX_CHARS) {
+      setLimitNotice(VOICE_ERROR_LENGTH_LIMIT);
+      return;
+    }
+    if (!consentAccepted) {
+      setConsentPending(true);
+      return;
+    }
+    startMicNow();
+  };
+
+  const handleAcceptConsent = () => {
+    writeVoiceConsentAccepted();
+    setConsentAccepted(true);
+    setConsentPending(false);
+    startMicNow();
+  };
+
+  const handleSpeakQuestion = () => {
+    if (speech.isActive || isSubmitting || isFinishing) {
+      return;
+    }
+    tts.speak(activeQuestion.text);
   };
 
   const clearDraftForOrder = (order: number) => {
@@ -144,6 +301,7 @@ export function InterviewQuestionRunner({
     if (isSubmitting || isFinishing || isActiveDone) return;
     if (!skipped && !isDraftValid) return;
 
+    stopAllVoice();
     setError('');
     setIsSubmitting(true);
 
@@ -179,6 +337,7 @@ export function InterviewQuestionRunner({
   const handleFinishConfirm = async () => {
     if (isFinishing || isSubmitting || answeredNonSkippedCount === 0) return;
 
+    stopAllVoice();
     setError('');
     setIsFinishing(true);
     try {
@@ -253,6 +412,9 @@ export function InterviewQuestionRunner({
                 key={q.order}
                 type="button"
                 onClick={() => {
+                  if (q.order !== activeQuestion.order) {
+                    stopAllVoice();
+                  }
                   setError('');
                   setActiveOrder(q.order);
                 }}
@@ -311,6 +473,29 @@ export function InterviewQuestionRunner({
           </div>
         ) : (
           <div className="mt-6">
+            <VoiceAnswerControls
+              voiceMode={voiceMode}
+              onToggleVoiceMode={handleToggleVoiceMode}
+              isSupported={speech.isSupported}
+              speechStatus={speech.status}
+              speechError={speech.errorMessage}
+              limitNotice={limitNotice}
+              interimTranscript={speech.interimTranscript}
+              showCaptions={showCaptions}
+              onToggleCaptions={() => setShowCaptions((prev) => !prev)}
+              onStartMic={handleStartMic}
+              onStopMic={() => speech.stop()}
+              ttsSupported={tts.isSupported}
+              ttsHasVoice={tts.hasVoice}
+              isSpeaking={tts.isSpeaking}
+              onSpeakQuestion={handleSpeakQuestion}
+              onStopSpeaking={tts.cancel}
+              disabled={isSubmitting || isFinishing}
+              consentPending={consentPending}
+              onAcceptConsent={handleAcceptConsent}
+              onDismissConsent={() => setConsentPending(false)}
+            />
+
             <label
               htmlFor="interview-answer"
               className="block text-sm font-medium text-slate-700"
@@ -348,10 +533,16 @@ export function InterviewQuestionRunner({
               </span>
             </div>
 
-            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+            {speech.isActive && (
+              <p className="mt-3 text-xs font-medium text-amber-800">
+                Stop the microphone before submitting.
+              </p>
+            )}
+
+            <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
               <button
                 type="button"
-                disabled={isSubmitting || isFinishing}
+                disabled={isSubmitting || isFinishing || speech.isActive}
                 onClick={() => void submitCurrent(true)}
                 className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
@@ -359,7 +550,9 @@ export function InterviewQuestionRunner({
               </button>
               <button
                 type="button"
-                disabled={!isDraftValid || isSubmitting || isFinishing}
+                disabled={
+                  !isDraftValid || isSubmitting || isFinishing || speech.isActive
+                }
                 onClick={() => void submitCurrent(false)}
                 className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
@@ -386,7 +579,10 @@ export function InterviewQuestionRunner({
             <button
               type="button"
               disabled={answeredNonSkippedCount === 0 || isSubmitting || isFinishing}
-              onClick={() => setIsConfirmingFinish(true)}
+              onClick={() => {
+                stopAllVoice();
+                setIsConfirmingFinish(true);
+              }}
               className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               Finish interview

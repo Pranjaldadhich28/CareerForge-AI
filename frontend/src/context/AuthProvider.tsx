@@ -10,6 +10,7 @@ import {
 } from '../api/client';
 import type { LoginPayload, RegisterPayload, User } from '../types/auth';
 import { clearAllInterviewDrafts } from '../utils/interviewDrafts';
+import { cancelSpeechSynthesis } from '../utils/voiceSupport';
 import { AuthContext } from './authContext';
 
 // Note: Tokens are stored in localStorage for MVP simplicity.
@@ -26,6 +27,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   });
 
   const logout = useCallback(() => {
+    cancelSpeechSynthesis();
     clearTokens();
     clearAllInterviewDrafts();
     setUser(null);
