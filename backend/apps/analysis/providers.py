@@ -268,17 +268,28 @@ class GeminiProvider(AIProvider):
         )
 
 
-def get_ai_provider() -> AIProvider:
+def get_ai_provider(
+    timeout_seconds: int | None = None,
+    total_deadline_seconds: int | None = None,
+) -> AIProvider:
     """Instantiate a fresh configured AI provider on every call."""
     provider_name = settings.AI_PROVIDER.lower().strip()
     if provider_name == 'gemini':
         return GeminiProvider(
             api_key=settings.GEMINI_API_KEY,
             model_name=settings.GEMINI_MODEL,
-            timeout_seconds=settings.AI_REQUEST_TIMEOUT_SECONDS,
+            timeout_seconds=(
+                timeout_seconds
+                if timeout_seconds is not None
+                else settings.AI_REQUEST_TIMEOUT_SECONDS
+            ),
             fallback_models=settings.GEMINI_FALLBACK_MODELS,
             max_retries=settings.AI_RETRY_MAX_RETRIES,
             backoff_seconds=settings.AI_RETRY_BACKOFF_SECONDS,
-            total_deadline_seconds=settings.AI_TOTAL_DEADLINE_SECONDS,
+            total_deadline_seconds=(
+                total_deadline_seconds
+                if total_deadline_seconds is not None
+                else settings.AI_TOTAL_DEADLINE_SECONDS
+            ),
         )
     raise AIProviderError('Configured AI provider is not supported.')
