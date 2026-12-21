@@ -1,5 +1,9 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { getProgress } from '../api/progress';
 import { useAuth } from '../context/authContext';
+import type { ProgressSummary } from '../types/progress';
+import { formatScore, getScoreChangeDisplay } from '../utils/progressFormat';
 
 const COMING_SOON_MODULES = [
   {
@@ -12,6 +16,38 @@ const COMING_SOON_MODULES = [
 export function DashboardPage() {
   const { user } = useAuth();
   const displayName = user?.first_name || user?.email || 'there';
+  const [progressSummary, setProgressSummary] = useState<ProgressSummary | null>(null);
+  const [isProgressLoading, setIsProgressLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+
+    getProgress()
+      .then((response) => {
+        if (active) {
+          setProgressSummary(response.summary);
+        }
+      })
+      .catch(() => {
+        // Keep Dashboard unaffected if the optional summary fetch fails.
+        if (active) {
+          setProgressSummary(null);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setIsProgressLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const scoreChange = getScoreChangeDisplay(
+    progressSummary?.interview_score_change ?? null,
+  );
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-12">
@@ -113,6 +149,59 @@ export function DashboardPage() {
             </button>
           </article>
         ))}
+      </section>
+
+      <section aria-label="Progress snapshot" className="mt-8">
+        {isProgressLoading ? (
+          <div className="h-20 animate-pulse rounded-xl border border-slate-200 bg-white p-5" />
+        ) : (
+          <Link
+            to="/progress"
+            className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50/30 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div>
+              <p className="text-sm font-semibold text-slate-900">Your Progress</p>
+              {progressSummary &&
+              (progressSummary.latest_interview_score !== null ||
+                progressSummary.latest_alignment_score !== null) ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-600">
+                  <span>
+                    Latest interview:{' '}
+                    <span className="font-semibold text-slate-900">
+                      {progressSummary.latest_interview_score !== null
+                        ? `${formatScore(progressSummary.latest_interview_score)}/100`
+                        : '—'}
+                    </span>
+                    {progressSummary.latest_interview_score !== null && (
+                      <span className={`ml-1.5 font-semibold ${scoreChange.classes}`}>
+                        <span aria-hidden="true">
+                          {scoreChange.arrow} {scoreChange.text}
+                        </span>
+                        <span className="sr-only">{scoreChange.srText}</span>
+                      </span>
+                    )}
+                  </span>
+                  <span>
+                    Latest alignment:{' '}
+                    <span className="font-semibold text-slate-900">
+                      {progressSummary.latest_alignment_score !== null
+                        ? `${formatScore(progressSummary.latest_alignment_score)}/100`
+                        : '—'}
+                    </span>
+                  </span>
+                </div>
+              ) : (
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Track your mock interview scores and resume alignment trends over
+                  time.
+                </p>
+              )}
+            </div>
+            <span className="shrink-0 text-sm font-semibold text-indigo-600">
+              View progress &rarr;
+            </span>
+          </Link>
+        )}
       </section>
     </main>
   );

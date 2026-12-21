@@ -11,6 +11,7 @@ import { InterviewNewPage } from './pages/InterviewNewPage';
 import { InterviewSessionPage } from './pages/InterviewSessionPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
+import { ProgressPage } from './pages/ProgressPage';
 import { RegisterPage } from './pages/RegisterPage';
 
 export function App() {
@@ -76,6 +77,14 @@ export function App() {
               element={
                 <ProtectedRoute>
                   <InterviewSessionPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/progress"
+              element={
+                <ProtectedRoute>
+                  <ProgressPage />
                 </ProtectedRoute>
               }
             />
