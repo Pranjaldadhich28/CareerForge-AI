@@ -1,2 +1,507 @@
+from datetime import timedelta
 
-# Create your tests here.
+import pytest
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from apps.analysis.models import Analysis
+from apps.interviews.models import InterviewSession
+from apps.resumes.models import Resume
+
+User = get_user_model()
+PROGRESS_URL = '/api/v1/progress/'
+
+
+@pytest.fixture(autouse=True)
+def temp_media_root(settings, tmp_path):
+    settings.MEDIA_ROOT = tmp_path / 'media'
+
+
+def make_user(email: str):
+    return User.objects.create_user(email=email, password='StrongTestPassword!123')
+
+
+def auth_client(user) -> APIClient:
+    client = APIClient()
+    refresh = RefreshToken.for_user(user)
+    client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+    return client
+
+
+def make_resume(user, filename: str = 'resume.pdf') -> Resume:
+    return Resume.objects.create(
+        user=user,
+        original_filename=filename,
+        file=SimpleUploadedFile(
+            filename, b'%PDF-1.4\n%test\n', content_type='application/pdf'
+        ),
+        extracted_text='Python Django PostgreSQL backend developer resume text.',
+        page_count=1,
+    )
+
+
+def make_interview(
+    user,
+    resume,
+    *,
+    round_type: str = InterviewSession.RoundType.TECHNICAL,
+    status_value: str = InterviewSession.Status.COMPLETED,
+    overall_score: int | None = 70,
+    question_count: int = 5,
+    feedback=None,
+    completed_at=None,
+) -> InterviewSession:
+    session = InterviewSession.objects.create(
+        user=user,
+        resume=resume,
+        job_description='Backend Engineer role requiring Python, Django, and SQL.',
+        round_type=round_type,
+        question_count=question_count,
+        status=status_value,
+        overall_score=overall_score,
+        feedback=feedback,
+        completed_at=completed_at,
+    )
+    return session
+
+
+def make_analysis(
+    user,
+    resume,
+    *,
+    status_value: str = Analysis.Status.DONE,
+    alignment_score: int | None = 75,
+    created_at=None,
+) -> Analysis:
+    analysis = Analysis.objects.create(
+        user=user,
+        resume=resume,
+        job_description='Backend Engineer role requiring Python, Django, and SQL.',
+        status=status_value,
+        alignment_score=alignment_score,
+        result={'summary': 'ok'} if status_value == Analysis.Status.DONE else None,
+    )
+    if created_at is not None:
+        Analysis.objects.filter(pk=analysis.pk).update(created_at=created_at)
+        analysis.refresh_from_db()
+    return analysis
+
+
+@pytest.mark.django_db
+def test_progress_requires_authentication():
+    client = APIClient()
+    response = client.get(PROGRESS_URL)
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+@pytest.mark.django_db
+def test_progress_empty_user_returns_defaults():
+    user = make_user('empty@example.com')
+    response = auth_client(user).get(PROGRESS_URL)
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data == {
+        'summary': {
+            'interviews_completed': 0,
+            'analyses_done': 0,
+            'latest_interview_score': None,
+            'latest_alignment_score': None,
+            'interview_score_change': None,
+        },
+        'interviews': {
+            'trend': [],
+            'by_round': [],
+            'recent_improvement_areas': [],
+            'totals': {
+                'completed': 0,
+                'in_progress': 0,
+                'failed': 0,
+            },
+        },
+        'analyses': {
+            'trend': [],
+            'totals': {
+                'done': 0,
+                'failed': 0,
+            },
+        },
+    }
+
+
+@pytest.mark.django_db
+def test_progress_mixed_data_order_round_order_and_score_change():
+    user = make_user('mixed@example.com')
+    resume_old = make_resume(user, 'v1.pdf')
+    resume_new = make_resume(user, 'v2.pdf')
+    now = timezone.now()
+
+    make_interview(
+        user,
+        resume_old,
+        round_type=InterviewSession.RoundType.TECHNICAL,
+        overall_score=60,
+        completed_at=now - timedelta(days=4),
+        feedback={'improvement_areas': ['Use STAR structure', 'Add metrics']},
+    )
+    make_interview(
+        user,
+        resume_old,
+        round_type=InterviewSession.RoundType.HR,
+        overall_score=80,
+        completed_at=now - timedelta(days=3),
+        feedback={'improvement_areas': ['add metrics', 'Keep answers concise']},
+    )
+    make_interview(
+        user,
+        resume_new,
+        round_type=InterviewSession.RoundType.CODING_APPROACH,
+        overall_score=70,
+        completed_at=now - timedelta(days=2),
+        feedback={'improvement_areas': ['Clarify edge cases']},
+    )
+    make_interview(
+        user,
+        resume_new,
+        round_type=InterviewSession.RoundType.TECHNICAL,
+        overall_score=75,
+        completed_at=now - timedelta(days=1),
+        feedback={'improvement_areas': ['Explain indexing']},
+    )
+    # Non-completed statuses should not affect scores or trend.
+    make_interview(
+        user,
+        resume_new,
+        round_type=InterviewSession.RoundType.PROJECT,
+        status_value=InterviewSession.Status.IN_PROGRESS,
+        overall_score=None,
+    )
+    make_interview(
+        user,
+        resume_new,
+        round_type=InterviewSession.RoundType.TECHNICAL,
+        status_value=InterviewSession.Status.FAILED,
+        overall_score=None,
+    )
+    make_interview(
+        user,
+        resume_new,
+        round_type=InterviewSession.RoundType.TECHNICAL,
+        status_value=InterviewSession.Status.GENERATING,
+        overall_score=None,
+    )
+    make_interview(
+        user,
+        resume_new,
+        round_type=InterviewSession.RoundType.TECHNICAL,
+        status_value=InterviewSession.Status.EVALUATING,
+        overall_score=None,
+    )
+
+    make_analysis(
+        user,
+        resume_old,
+        status_value=Analysis.Status.DONE,
+        alignment_score=62,
+        created_at=now - timedelta(days=3),
+    )
+    make_analysis(
+        user,
+        resume_new,
+        status_value=Analysis.Status.DONE,
+        alignment_score=78,
+        created_at=now - timedelta(days=1),
+    )
+    make_analysis(
+        user,
+        resume_new,
+        status_value=Analysis.Status.FAILED,
+        alignment_score=None,
+        created_at=now,
+    )
+    make_analysis(
+        user,
+        resume_new,
+        status_value=Analysis.Status.PENDING,
+        alignment_score=None,
+        created_at=now,
+    )
+
+    response = auth_client(user).get(PROGRESS_URL)
+    assert response.status_code == status.HTTP_200_OK
+    data = response.data
+
+    assert data['summary'] == {
+        'interviews_completed': 4,
+        'analyses_done': 2,
+        'latest_interview_score': 75,
+        'latest_alignment_score': 78,
+        'interview_score_change': 5,
+    }
+    assert [row['overall_score'] for row in data['interviews']['trend']] == [
+        60,
+        80,
+        70,
+        75,
+    ]
+    # Fixed order: hr, technical, (project omitted because none completed),
+    # coding_approach.
+    assert data['interviews']['by_round'] == [
+        {
+            'round_type': 'hr',
+            'count': 1,
+            'average_score': 80.0,
+            'best_score': 80,
+            'latest_score': 80,
+        },
+        {
+            'round_type': 'technical',
+            'count': 2,
+            'average_score': 67.5,
+            'best_score': 75,
+            'latest_score': 75,
+        },
+        {
+            'round_type': 'coding_approach',
+            'count': 1,
+            'average_score': 70.0,
+            'best_score': 70,
+            'latest_score': 70,
+        },
+    ]
+    assert data['interviews']['totals'] == {
+        'completed': 4,
+        'in_progress': 1,
+        'failed': 1,
+    }
+    # Only last 3 completed sessions included (oldest technical area excluded).
+    assert data['interviews']['recent_improvement_areas'] == [
+        'Explain indexing',
+        'Clarify edge cases',
+        'add metrics',
+        'Keep answers concise',
+    ]
+    assert [row['resume_filename'] for row in data['analyses']['trend']] == [
+        'v1.pdf',
+        'v2.pdf',
+    ]
+    assert [row['alignment_score'] for row in data['analyses']['trend']] == [62, 78]
+    assert data['analyses']['totals'] == {'done': 2, 'failed': 1}
+
+
+@pytest.mark.django_db
+def test_progress_tie_breaks_by_highest_id_when_timestamps_match():
+    user = make_user('tiebreak@example.com')
+    resume = make_resume(user, 'tie.pdf')
+    same_time = timezone.now()
+
+    first_i = make_interview(
+        user,
+        resume,
+        round_type=InterviewSession.RoundType.TECHNICAL,
+        overall_score=55,
+        completed_at=same_time,
+    )
+    second_i = make_interview(
+        user,
+        resume,
+        round_type=InterviewSession.RoundType.TECHNICAL,
+        overall_score=82,
+        completed_at=same_time,
+    )
+    assert second_i.id > first_i.id
+
+    first_a = make_analysis(
+        user,
+        resume,
+        alignment_score=48,
+        created_at=same_time,
+    )
+    second_a = make_analysis(
+        user,
+        resume,
+        alignment_score=91,
+        created_at=same_time,
+    )
+    assert second_a.id > first_a.id
+
+    response = auth_client(user).get(PROGRESS_URL)
+    assert response.status_code == status.HTTP_200_OK
+    data = response.data
+
+    assert data['summary']['latest_interview_score'] == 82
+    assert data['summary']['interview_score_change'] == 27
+    assert data['summary']['latest_alignment_score'] == 91
+    assert data['interviews']['by_round'][0]['latest_score'] == 82
+    assert [row['id'] for row in data['interviews']['trend']] == [
+        first_i.id,
+        second_i.id,
+    ]
+    assert [row['id'] for row in data['analyses']['trend']] == [
+        first_a.id,
+        second_a.id,
+    ]
+
+
+@pytest.mark.django_db
+def test_progress_isolates_user_data():
+    user_a = make_user('usera@example.com')
+    user_b = make_user('userb@example.com')
+    resume_b = make_resume(user_b, 'secret_b.pdf')
+
+    make_interview(
+        user_b,
+        resume_b,
+        overall_score=95,
+        completed_at=timezone.now(),
+        feedback={'improvement_areas': ['Private feedback B']},
+    )
+    make_analysis(
+        user_b,
+        resume_b,
+        alignment_score=99,
+    )
+
+    response = auth_client(user_a).get(PROGRESS_URL)
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data['summary']['interviews_completed'] == 0
+    assert response.data['summary']['analyses_done'] == 0
+    assert response.data['interviews']['trend'] == []
+    assert response.data['interviews']['recent_improvement_areas'] == []
+    assert response.data['analyses']['trend'] == []
+
+
+@pytest.mark.django_db
+def test_progress_single_interview_has_null_score_change():
+    user = make_user('single@example.com')
+    resume = make_resume(user)
+    make_interview(user, resume, overall_score=64, completed_at=timezone.now())
+
+    response = auth_client(user).get(PROGRESS_URL)
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data['summary']['latest_interview_score'] == 64
+    assert response.data['summary']['interview_score_change'] is None
+
+
+@pytest.mark.django_db
+def test_progress_caps_trends_at_20_oldest_to_newest():
+    user = make_user('cap20@example.com')
+    resume = make_resume(user)
+    base = timezone.now() - timedelta(days=30)
+
+    for i in range(25):
+        make_interview(
+            user,
+            resume,
+            overall_score=i * 4,
+            completed_at=base + timedelta(days=i),
+        )
+        make_analysis(
+            user,
+            resume,
+            alignment_score=i * 4,
+            created_at=base + timedelta(days=i),
+        )
+
+    response = auth_client(user).get(PROGRESS_URL)
+    assert response.status_code == status.HTTP_200_OK
+    i_scores = [row['overall_score'] for row in response.data['interviews']['trend']]
+    a_scores = [row['alignment_score'] for row in response.data['analyses']['trend']]
+
+    assert len(i_scores) == 20
+    assert i_scores == [i * 4 for i in range(5, 25)]
+    assert len(a_scores) == 20
+    assert a_scores == [i * 4 for i in range(5, 25)]
+    assert response.data['summary']['interviews_completed'] == 25
+    assert response.data['summary']['analyses_done'] == 25
+
+
+@pytest.mark.django_db
+def test_progress_skips_malformed_feedback_and_caps_deduped_areas():
+    user = make_user('malformed@example.com')
+    resume = make_resume(user)
+    now = timezone.now()
+
+    make_interview(
+        user,
+        resume,
+        completed_at=now - timedelta(hours=3),
+        feedback='not-a-dict',
+    )
+    make_interview(
+        user,
+        resume,
+        completed_at=now - timedelta(hours=2),
+        feedback={'improvement_areas': 'should-be-a-list'},
+    )
+    make_interview(
+        user,
+        resume,
+        completed_at=now - timedelta(hours=1),
+        feedback={
+            'improvement_areas': [
+                None,
+                123,
+                '   ',
+                'Area 1',
+                'area 1',
+                'Area 2',
+                'Area 3',
+                'Area 4',
+                'Area 5',
+                'Area 6',
+                'Area 7',
+                'Area 8',
+                'Area 9',
+            ]
+        },
+    )
+
+    response = auth_client(user).get(PROGRESS_URL)
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data['interviews']['recent_improvement_areas'] == [
+        'Area 1',
+        'Area 2',
+        'Area 3',
+        'Area 4',
+        'Area 5',
+        'Area 6',
+        'Area 7',
+        'Area 8',
+    ]
+
+
+@pytest.mark.django_db
+def test_progress_query_count_is_constant(django_assert_max_num_queries):
+    user = make_user('queries@example.com')
+    resume = make_resume(user)
+    now = timezone.now()
+
+    for i in range(10):
+        make_interview(
+            user,
+            resume,
+            round_type=InterviewSession.RoundType.choices[i % 4][0],
+            overall_score=50 + i,
+            completed_at=now - timedelta(days=i),
+            feedback={'improvement_areas': [f'Focus {i}']},
+        )
+        make_analysis(
+            user,
+            resume,
+            alignment_score=60 + i,
+            created_at=now - timedelta(days=i),
+        )
+
+    client = auth_client(user)
+    # Max 7 queries: 1 JWT auth user lookup + 6 aggregation queries in
+    # build_user_progress (no N+1 regardless of session/analysis count).
+    with django_assert_max_num_queries(7):
+        response = client.get(PROGRESS_URL)
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data['summary']['interviews_completed'] == 10
+    assert response.data['summary']['analyses_done'] == 10
