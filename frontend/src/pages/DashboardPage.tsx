@@ -5,14 +5,6 @@ import { useAuth } from '../context/authContext';
 import type { ProgressSummary } from '../types/progress';
 import { formatScore, getScoreChangeDisplay } from '../utils/progressFormat';
 
-const COMING_SOON_MODULES = [
-  {
-    title: 'Voice Interview',
-    description:
-      'Practice spoken HR and technical mock interviews with microphone input and adaptive AI follow-ups.',
-  },
-];
-
 export function DashboardPage() {
   const { user } = useAuth();
   const displayName = user?.first_name || user?.email || 'there';
@@ -58,11 +50,11 @@ export function DashboardPage() {
         </h1>
         <p className="mt-2 text-sm text-slate-600">
           Signed in as <span className="font-medium text-slate-800">{user?.email}</span>
-          . Launch the Resume Analyzer below or explore upcoming modules.
+          . Analyze your resume, practice mock interviews, and track your progress.
         </p>
       </section>
 
-      <section className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+      <section className="mt-8 grid gap-6 sm:grid-cols-2">
         <article className="flex flex-col justify-between rounded-xl border border-indigo-200 bg-white p-6 shadow-xs">
           <div>
             <div className="flex items-start justify-between gap-3">
@@ -102,8 +94,9 @@ export function DashboardPage() {
               </span>
             </div>
             <p className="mt-3 text-sm leading-6 text-slate-600">
-              Practice role-specific mock interviews and get structured feedback, sample
-              answers, and a targeted practice plan.
+              Practice role-specific mock interviews by typing or speaking your answers,
+              then get structured feedback, sample answers, and a targeted practice
+              plan.
             </p>
           </div>
 
@@ -122,33 +115,6 @@ export function DashboardPage() {
             </Link>
           </div>
         </article>
-
-        {COMING_SOON_MODULES.map((module) => (
-          <article
-            key={module.title}
-            className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 shadow-xs"
-          >
-            <div>
-              <div className="flex items-start justify-between gap-3">
-                <h2 className="text-lg font-semibold text-slate-900">{module.title}</h2>
-                <span className="shrink-0 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-                  Coming soon
-                </span>
-              </div>
-              <p className="mt-3 text-sm leading-6 text-slate-600">
-                {module.description}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              disabled
-              className="mt-6 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-4 py-2 text-sm font-medium text-slate-500"
-            >
-              Coming soon
-            </button>
-          </article>
-        ))}
       </section>
 
       <section aria-label="Progress snapshot" className="mt-8">
