@@ -14,6 +14,14 @@ from pathlib import Path
 
 from decouple import AutoConfig, Csv
 
+from config.env_guards import (
+    build_database_config,
+    parse_csv_env,
+    validate_s3_config,
+    validate_secret_key,
+    validate_task_runner,
+)
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -24,16 +32,18 @@ config = AutoConfig(search_path=BASE_DIR.parent)
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = config('DJANGO_SECRET_KEY')
-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = config('DJANGO_DEBUG', default=False, cast=bool)
 
-ALLOWED_HOSTS = config(
-    'DJANGO_ALLOWED_HOSTS',
-    default='localhost,127.0.0.1',
-    cast=Csv(),
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = validate_secret_key(config('DJANGO_SECRET_KEY'), debug=DEBUG)
+
+ALLOWED_HOSTS = parse_csv_env(
+    config(
+        'DJANGO_ALLOWED_HOSTS',
+        default='localhost,127.0.0.1',
+        cast=Csv(),
+    )
 )
 
 
@@ -60,6 +70,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -92,8 +103,17 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
+DATABASE_URL = config('DATABASE_URL', default='')
+DB_SSL_REQUIRE = config('DB_SSL_REQUIRE', default=True, cast=bool)
+
+if DATABASE_URL.strip():
+    default_db = build_database_config(
+        DATABASE_URL,
+        db_ssl_require=DB_SSL_REQUIRE,
+        fallback={},
+    )
+else:
+    default_db = {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': config('DB_NAME'),
         'USER': config('DB_USER'),
@@ -101,7 +121,8 @@ DATABASES = {
         'HOST': config('DB_HOST', default='localhost'),
         'PORT': config('DB_PORT', default='5432'),
     }
-}
+
+DATABASES = {'default': default_db}
 
 
 AUTH_USER_MODEL = 'accounts.User'
@@ -144,10 +165,54 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # Private media storage for uploaded resumes (do NOT serve publicly via URLs).
 MEDIA_URL = 'media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+USE_S3_STORAGE = config('USE_S3_STORAGE', default=False, cast=bool)
+if USE_S3_STORAGE:
+    from botocore.config import Config as BotoConfig
+
+    s3_config = validate_s3_config(
+        {
+            'S3_ACCESS_KEY_ID': config('S3_ACCESS_KEY_ID', default=''),
+            'S3_SECRET_ACCESS_KEY': config('S3_SECRET_ACCESS_KEY', default=''),
+            'S3_BUCKET_NAME': config('S3_BUCKET_NAME', default=''),
+            'S3_ENDPOINT_URL': config('S3_ENDPOINT_URL', default=''),
+        }
+    )
+    default_storage_config = {
+        'BACKEND': 'storages.backends.s3.S3Storage',
+        'OPTIONS': {
+            'access_key': s3_config['S3_ACCESS_KEY_ID'],
+            'secret_key': s3_config['S3_SECRET_ACCESS_KEY'],
+            'bucket_name': s3_config['S3_BUCKET_NAME'],
+            'endpoint_url': s3_config['S3_ENDPOINT_URL'],
+            'region_name': config('S3_REGION_NAME', default='us-east-1'),
+            'default_acl': 'private',
+            'querystring_auth': True,
+            'file_overwrite': False,
+            'client_config': BotoConfig(
+                connect_timeout=10,
+                read_timeout=30,
+                retries={'max_attempts': 2, 'mode': 'standard'},
+                s3={'addressing_style': 'path'},
+            ),
+        },
+    }
+else:
+    default_storage_config = {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    }
+
+STORAGES = {
+    'default': default_storage_config,
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}
 
 RESUME_MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 RESUME_MAX_PAGES = 10
@@ -190,8 +255,19 @@ INTERVIEW_MAX_LIST_ITEMS = 5
 INTERVIEW_MAX_SAMPLE_ANSWER_WORDS = 120
 INTERVIEW_MAX_SUMMARY_WORDS = 80
 
+# Async task runner: 'celery' (default, uses Redis) or 'thread' (single-service demo).
+TASK_RUNNER = validate_task_runner(config('TASK_RUNNER', default='celery'))
+THREAD_TASK_MAX_CONCURRENCY = config(
+    'THREAD_TASK_MAX_CONCURRENCY',
+    default=2,
+    cast=int,
+)
+
 # Celery + Redis configuration (broker only; task status lives in PostgreSQL)
-CELERY_BROKER_URL = config('CELERY_BROKER_URL', default='redis://127.0.0.1:6379/0')
+CELERY_BROKER_URL = config(
+    'CELERY_BROKER_URL',
+    default='' if TASK_RUNNER == 'thread' else 'redis://127.0.0.1:6379/0',
+)
 CELERY_RESULT_BACKEND = None
 CELERY_TASK_IGNORE_RESULT = True
 CELERY_TASK_ACKS_LATE = False
@@ -234,9 +310,21 @@ REST_FRAMEWORK = {
     },
 }
 
-# CORS
-CORS_ALLOWED_ORIGINS = config(
-    'CORS_ALLOWED_ORIGINS',
-    default='http://localhost:5173',
-    cast=Csv(),
+# CORS & proxy security
+CORS_ALLOWED_ORIGINS = parse_csv_env(
+    config(
+        'CORS_ALLOWED_ORIGINS',
+        default='http://localhost:5173',
+        cast=Csv(),
+    )
 )
+CSRF_TRUSTED_ORIGINS = parse_csv_env(
+    config(
+        'CSRF_TRUSTED_ORIGINS',
+        default='',
+        cast=Csv(),
+    )
+)
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG

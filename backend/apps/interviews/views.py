@@ -14,6 +14,7 @@ from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from apps.core.mixins import OwnerQuerysetMixin
+from apps.core.task_runner import enqueue_task
 from apps.interviews.models import InterviewQuestion, InterviewSession
 from apps.interviews.serializers import (
     InterviewAcceptedSerializer,
@@ -76,10 +77,7 @@ class InterviewListCreateView(OwnerQuerysetMixin, generics.ListCreateAPIView):
         def _enqueue():
             nonlocal enqueue_failed
             try:
-                generate_questions_task.apply_async(
-                    args=(session.id,),
-                    retry_policy=settings.CELERY_TASK_PUBLISH_RETRY_POLICY,
-                )
+                enqueue_task(generate_questions_task, session.id)
             except (KombuError, RedisError, ConnectionError, OSError) as exc:
                 enqueue_failed = True
                 logger.error(
@@ -263,10 +261,7 @@ class InterviewFinishView(APIView):
             def _enqueue():
                 nonlocal enqueue_failed
                 try:
-                    evaluate_interview_task.apply_async(
-                        args=(session_id,),
-                        retry_policy=settings.CELERY_TASK_PUBLISH_RETRY_POLICY,
-                    )
+                    enqueue_task(evaluate_interview_task, session_id)
                 except (KombuError, RedisError, ConnectionError, OSError) as exc:
                     enqueue_failed = True
                     logger.error(

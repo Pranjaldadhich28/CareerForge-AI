@@ -21,6 +21,7 @@ from apps.analysis.serializers import (
 )
 from apps.analysis.tasks import mark_analysis_failed, run_analysis_task
 from apps.core.mixins import OwnerQuerysetMixin
+from apps.core.task_runner import enqueue_task
 from apps.resumes.models import Resume
 
 logger = logging.getLogger(__name__)
@@ -65,10 +66,7 @@ class AnalysisListCreateView(OwnerQuerysetMixin, generics.ListCreateAPIView):
         def _enqueue():
             nonlocal enqueue_failed
             try:
-                run_analysis_task.apply_async(
-                    args=(analysis.id,),
-                    retry_policy=settings.CELERY_TASK_PUBLISH_RETRY_POLICY,
-                )
+                enqueue_task(run_analysis_task, analysis.id)
             except (KombuError, RedisError, ConnectionError, OSError) as exc:
                 enqueue_failed = True
                 logger.error(

@@ -1,7 +1,12 @@
+import logging
+import threading
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ImproperlyConfigured
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from rest_framework import status
@@ -9,8 +14,16 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.analysis.models import Analysis
+from apps.core import task_runner
 from apps.interviews.models import InterviewSession
 from apps.resumes.models import Resume
+from config.env_guards import (
+    build_database_config,
+    parse_csv_env,
+    validate_s3_config,
+    validate_secret_key,
+    validate_task_runner,
+)
 
 User = get_user_model()
 PROGRESS_URL = '/api/v1/progress/'
@@ -505,3 +518,204 @@ def test_progress_query_count_is_constant(django_assert_max_num_queries):
     assert response.status_code == status.HTTP_200_OK
     assert response.data['summary']['interviews_completed'] == 10
     assert response.data['summary']['analyses_done'] == 10
+
+
+def test_enqueue_task_celery_mode_calls_apply_async(settings):
+    settings.TASK_RUNNER = 'celery'
+    fake_task = SimpleNamespace(
+        name='fake_celery_task',
+        apply_async=MagicMock(),
+        run=MagicMock(),
+    )
+
+    task_runner.enqueue_task(fake_task, 42)
+
+    fake_task.apply_async.assert_called_once_with(
+        args=(42,),
+        retry_policy=settings.CELERY_TASK_PUBLISH_RETRY_POLICY,
+    )
+    fake_task.run.assert_not_called()
+
+
+def test_enqueue_task_thread_mode_runs_without_broker_and_closes_conns(settings):
+    settings.TASK_RUNNER = 'thread'
+    settings.THREAD_TASK_MAX_CONCURRENCY = 2
+    fake_task = SimpleNamespace(
+        name='fake_thread_task',
+        apply_async=MagicMock(side_effect=AssertionError('broker must not be called')),
+        run=MagicMock(),
+    )
+    created_threads = []
+
+    def sync_thread(target, daemon, name):
+        t = MagicMock()
+        t.daemon = daemon
+        t.name = name
+        t.start.side_effect = target
+        created_threads.append(t)
+        return t
+
+    with (
+        patch.object(task_runner.threading, 'Thread', side_effect=sync_thread),
+        patch.object(task_runner, 'close_old_connections') as mock_close,
+    ):
+        task_runner.enqueue_task(fake_task, 99)
+
+    assert len(created_threads) == 1
+    assert created_threads[0].daemon is True
+    created_threads[0].start.assert_called_once()
+    fake_task.run.assert_called_once_with(99)
+    fake_task.apply_async.assert_not_called()
+    assert mock_close.call_count == 2
+
+
+def test_enqueue_task_thread_mode_logs_only_exception_class(settings, caplog):
+    settings.TASK_RUNNER = 'thread'
+    settings.THREAD_TASK_MAX_CONCURRENCY = 2
+    secret_marker = 'SUPER-SECRET-RESUME-CONTENT'
+    fake_task = SimpleNamespace(
+        name='failing_task',
+        apply_async=MagicMock(),
+        run=MagicMock(side_effect=RuntimeError(secret_marker)),
+    )
+
+    def sync_thread(target, daemon, name):
+        t = MagicMock()
+        t.start.side_effect = target
+        return t
+
+    with (
+        caplog.at_level(logging.ERROR),
+        patch.object(task_runner.threading, 'Thread', side_effect=sync_thread),
+        patch.object(task_runner, 'close_old_connections') as mock_close,
+    ):
+        task_runner.enqueue_task(fake_task, 7)
+
+    assert 'RuntimeError' in caplog.text
+    assert secret_marker not in caplog.text
+    assert mock_close.call_count == 2
+
+
+def test_enqueue_task_thread_mode_respects_concurrency_limit(settings):
+    settings.TASK_RUNNER = 'thread'
+    settings.THREAD_TASK_MAX_CONCURRENCY = 1
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    both_done = threading.Event()
+    active_count = 0
+    max_active = 0
+    count_lock = threading.Lock()
+    done_count = 0
+
+    def work(task_id):
+        nonlocal active_count, max_active, done_count
+        with count_lock:
+            active_count += 1
+            max_active = max(max_active, active_count)
+        if task_id == 1:
+            first_started.set()
+            release_first.wait(timeout=2)
+        else:
+            second_started.set()
+        with count_lock:
+            active_count -= 1
+            done_count += 1
+            if done_count == 2:
+                both_done.set()
+
+    fake_task = SimpleNamespace(name='limited_task', apply_async=MagicMock(), run=work)
+    with patch.object(task_runner, 'close_old_connections'):
+        task_runner.enqueue_task(fake_task, 1)
+        assert first_started.wait(timeout=2)
+        task_runner.enqueue_task(fake_task, 2)
+        # Second task must wait on the semaphore while task 1 holds it.
+        assert not second_started.wait(timeout=0.15)
+        release_first.set()
+        assert both_done.wait(timeout=2)
+
+    assert max_active == 1
+
+
+def test_validate_task_runner_guards():
+    assert validate_task_runner('celery') == 'celery'
+    assert validate_task_runner(' THREAD ') == 'thread'
+    with pytest.raises(ImproperlyConfigured):
+        validate_task_runner('invalid')
+
+
+@pytest.mark.parametrize(
+    'bad_key',
+    [
+        '',
+        '   ',
+        'short',
+        'django-insecure-abc12345678901234567890',
+        'your-django-secret-key-here',
+        'please-change-me-in-production',
+    ],
+)
+def test_validate_secret_key_rejects_weak_in_prod(bad_key):
+    with pytest.raises(ImproperlyConfigured) as exc_info:
+        validate_secret_key(bad_key, debug=False)
+    if bad_key.strip():
+        assert bad_key not in str(exc_info.value)
+
+
+def test_validate_secret_key_allows_strong_and_debug_placeholder():
+    strong = 'aB9!xK2#mN4@pQ7&rT1*uV5^wY8(zC3)dF6_gH0-jL'
+    assert validate_secret_key(strong, debug=False) == strong
+    assert validate_secret_key('your-django-secret-key-here', debug=True)
+
+
+def test_validate_s3_config_reports_missing_names_without_values():
+    secret_val = 'TOP-SECRET-KEY-VALUE'
+    with pytest.raises(ImproperlyConfigured) as exc_info:
+        validate_s3_config(
+            {
+                'S3_ACCESS_KEY_ID': secret_val,
+                'S3_SECRET_ACCESS_KEY': '',
+                'S3_BUCKET_NAME': 'my-bucket',
+                'S3_ENDPOINT_URL': '   ',
+            }
+        )
+    message = str(exc_info.value)
+    assert 'S3_SECRET_ACCESS_KEY' in message
+    assert 'S3_ENDPOINT_URL' in message
+    assert 'S3_ACCESS_KEY_ID' not in message
+    assert secret_val not in message
+
+
+def test_build_database_config_ssl_behavior():
+    fallback = {'ENGINE': 'django.db.backends.postgresql', 'NAME': 'local'}
+    assert build_database_config('', db_ssl_require=True, fallback=fallback) == fallback
+
+    no_ssl = build_database_config(
+        'postgres://user:pass@localhost:5432/mydb',
+        db_ssl_require=False,
+        fallback=fallback,
+    )
+    assert no_ssl['NAME'] == 'mydb'
+    assert no_ssl.get('OPTIONS', {}).get('sslmode') != 'require'
+
+    with_ssl = build_database_config(
+        'postgres://user:pass@neon.example/mydb',
+        db_ssl_require=True,
+        fallback=fallback,
+    )
+    assert with_ssl.get('OPTIONS', {}).get('sslmode') == 'require'
+
+    url_override = build_database_config(
+        'postgres://user:pass@localhost:5432/mydb?sslmode=disable',
+        db_ssl_require=True,
+        fallback=fallback,
+    )
+    assert url_override.get('OPTIONS', {}).get('sslmode') == 'disable'
+
+
+def test_parse_csv_env_strips_and_drops_empty():
+    assert parse_csv_env([' https://a.com ', '', '  ', 'https://b.com']) == [
+        'https://a.com',
+        'https://b.com',
+    ]
