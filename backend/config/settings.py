@@ -191,7 +191,7 @@ if USE_S3_STORAGE:
             'bucket_name': s3_config['S3_BUCKET_NAME'],
             'endpoint_url': s3_config['S3_ENDPOINT_URL'],
             'region_name': config('S3_REGION_NAME', default='us-east-1'),
-            'default_acl': 'private',
+            'default_acl': None,
             'querystring_auth': True,
             'file_overwrite': False,
             'client_config': BotoConfig(
